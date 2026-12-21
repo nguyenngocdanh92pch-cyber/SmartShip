@@ -1,0 +1,19 @@
+# Development override: exposes infrastructure ports locally for debugging
+# Run with: docker compose -f docker-compose.yml -f docker/docker-compose.dev.yml up -d
+services:
+  postgres-core:
+    ports:
+      - "5434:5432"      
+  postgres-vector:
+    ports:
+      - "5435:5432"
+  mongodb:
+    ports:
+      - "27017:27017"
+  redis:
+    ports:
+      - "6379:6379"
+  rabbitmq:
+    ports:
+      - "5672:5672"
+      - "15672:15672"

@@ -1,27 +1,53 @@
 package vn.edu.shipmentservice.client;
 
-import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
-import org.springframework.web.client.RestTemplate;
+import org.springframework.web.client.RestClient;
+import org.springframework.web.server.ResponseStatusException;
+
 import java.math.BigDecimal;
 
+@Slf4j
 @Component
-@RequiredArgsConstructor
 public class RoutingServiceClient {
 
-    private final RestTemplate restTemplate;
+    private final RestClient restClient;
 
-    private final String API_GATEWAY_URL = "http://localhost:8080/routing";
-
-    public RouteEstimateDTO getEstimate(double originLng, double originLat, double destLng, double destLat, String vehicleType) {
-
-        String url = String.format("%s/estimate?originLng=%s&originLat=%s&destLng=%s&destLat=%s&vehicleType=%s",
-                API_GATEWAY_URL, originLng, originLat, destLng, destLat, vehicleType);
-
-        // Gọi API GET và tự động map kết quả JSON trả về vào object RouteEstimateDTO
-        return restTemplate.getForObject(url, RouteEstimateDTO.class);
+    public RoutingServiceClient(@Qualifier("routingServiceRestClient") RestClient restClient) {
+        this.restClient = restClient;
     }
 
-    // DTO nội bộ hứng dữ liệu trả về từ Routing Service
-    public record RouteEstimateDTO(String distance, String duration, BigDecimal cost) {}
+    public record RouteEstimateDTO(double distanceKm, double durationMinutes, BigDecimal cost) {
+    }
+
+    public RouteEstimateDTO getEstimate(double originLng, double originLat,
+                                        double destLng, double destLat,
+                                        String vehicleType) {
+        try {
+            RouteEstimateDTO response = restClient.get()
+                    .uri(uriBuilder -> uriBuilder.path("/internal/routing/estimate")
+                            .queryParam("originLng", originLng)
+                            .queryParam("originLat", originLat)
+                            .queryParam("destLng", destLng)
+                            .queryParam("destLat", destLat)
+                            .queryParam("vehicleType", vehicleType)
+                            .build())
+                    .retrieve()
+                    .body(RouteEstimateDTO.class);
+
+            if (response == null || response.cost() == null || response.cost().compareTo(BigDecimal.ZERO) <= 0) {
+                throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
+                        "Không thể ước tính cước phí vận chuyển lúc này. Vui lòng thử lại sau");
+            }
+            return response;
+        } catch (ResponseStatusException ex) {
+            throw ex;
+        } catch (Exception ex) {
+            log.error("Error calling routing-service: {}", ex.getMessage());
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
+                    "Dịch vụ tính cước đang bận. Vui lòng thử lại sau");
+        }
+    }
 }

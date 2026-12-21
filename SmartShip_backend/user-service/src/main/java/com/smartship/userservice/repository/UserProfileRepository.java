@@ -1,17 +1,31 @@
 package com.smartship.userservice.repository;
 
 import com.smartship.userservice.entity.UserProfile;
-import jakarta.transaction.Transactional;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
 
 @Repository
 public interface UserProfileRepository extends JpaRepository<UserProfile, Long> {
+
+    Page<UserProfile> findByRoleIgnoreCase(String role, Pageable pageable);
+
+    long countByRoleIgnoreCase(String role);
+
+    long countByRoleIgnoreCaseAndStatusIgnoreCase(String role, String status);
+
+    @Modifying
+    @Transactional
+    @Query("UPDATE UserProfile u SET u.rewardPoints = COALESCE(u.rewardPoints, 0) + :points WHERE u.userId = :userId")
+    int incrementRewardPoints(@Param("userId") Long userId, @Param("points") int points);
+
     @Modifying
     @Transactional
     @Query(value = "UPDATE user_profiles SET tier = CASE " +
@@ -24,22 +38,14 @@ public interface UserProfileRepository extends JpaRepository<UserProfile, Long> 
             @Param("silver") int silver,
             @Param("gold") int gold,
             @Param("platinum") int platinum,
-            @Param("diamond") int diamond
-    );
+            @Param("diamond") int diamond);
 
-    // =======================================================
-    // CÁC HÀM LẤY DANH SÁCH ID ĐỂ PHỤC VỤ PUSH NOTIFICATION
-    // =======================================================
-
-    // 1. Lấy Khách hàng (Ai CHƯA có bằng lái thì là SENDER)
-    @Query(value = "SELECT user_id FROM user_profiles WHERE driver_license_url IS NULL OR driver_license_url = ''", nativeQuery = true)
+    @Query("SELECT u.userId FROM UserProfile u WHERE UPPER(u.role) = 'SENDER'")
     List<Long> findSenderIds();
 
-    // 2. Lấy Tài xế CHÍNH THỨC (Ai ĐÃ CÓ bằng lái thì mới được nhận thông báo DRIVER)
-    @Query(value = "SELECT user_id FROM user_profiles WHERE driver_license_url IS NOT NULL AND driver_license_url != ''", nativeQuery = true)
+    @Query("SELECT u.userId FROM UserProfile u WHERE UPPER(u.role) = 'DRIVER' AND UPPER(u.status) = 'ACTIVE'")
     List<Long> findDriverIds();
 
-    // 3. Lấy Khách hàng VIP
-    @Query(value = "SELECT user_id FROM user_profiles WHERE (driver_license_url IS NULL OR driver_license_url = '') AND tier = 'DIAMOND'", nativeQuery = true)
+    @Query("SELECT u.userId FROM UserProfile u WHERE UPPER(u.role) = 'SENDER' AND UPPER(u.tier) = 'DIAMOND'")
     List<Long> findVipSenderIds();
 }

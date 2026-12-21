@@ -1,66 +1,56 @@
 package com.example.notification_service.controller;
 
+import com.example.notification_service.dto.NotificationLogResponse;
 import com.example.notification_service.dto.NotificationRequest;
-import com.example.notification_service.service.NotificationService;
 import com.example.notification_service.repository.NotificationRepository;
-import com.example.notification_service.entity.NotificationLog;
-
+import com.example.notification_service.security.SmartShipPrincipal;
+import com.example.notification_service.service.NotificationService;
+import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
-import org.springframework.web.client.RestTemplate;
 
 import java.util.List;
 import java.util.Map;
 
 @RestController
 @RequestMapping("/api/notifications")
-@CrossOrigin(origins = "*")
 @RequiredArgsConstructor
 public class NotificationController {
 
     private final NotificationService notificationService;
     private final NotificationRepository notificationRepository;
-    private final RestTemplate restTemplate;
-
-    // ==========================================
-    // 1. API CHO ADMIN WEB (Gửi thông báo)
-    // ==========================================
 
     @PostMapping("/send")
-    public String sendNotification(@RequestBody NotificationRequest request) {
+    @PreAuthorize("hasRole('ADMIN')")
+    public ResponseEntity<Map<String, String>> sendNotification(@Valid @RequestBody NotificationRequest request) {
         notificationService.sendPushNotification(request);
-        return "Đã tiếp nhận lệnh gửi thông báo Firebase!";
+        return ResponseEntity.ok(Map.of("message", "Đã gửi thông báo thành công!"));
     }
 
-    // ==========================================
-    // 2. API CHO MOBILE APP (Làm chuông đỏ + In đậm)
-    // ==========================================
-
-    // API A: Đếm số chấm đỏ (Số thông báo chưa đọc)
-    @GetMapping("/unread-count/{userId}")
-    public ResponseEntity<Integer> getUnreadCount(@PathVariable Long userId) {
-        int count = notificationRepository.countByUserIdAndIsReadFalse(userId);
-        return ResponseEntity.ok(count);
+    @GetMapping("/unread-count")
+    public ResponseEntity<Map<String, Integer>> getUnreadCount(@AuthenticationPrincipal SmartShipPrincipal principal) {
+        int count = notificationRepository.countByUserIdAndIsReadFalse(principal.userId());
+        return ResponseEntity.ok(Map.of("unreadCount", count));
     }
 
-    // API B: Lấy danh sách thông báo để in ra màn hình
-    @GetMapping("/me/{userId}")
-    public ResponseEntity<List<NotificationLog>> getMyNotifications(@PathVariable Long userId) {
-        // 🎯 Đã gọi đúng tên hàm SentAt
-        List<NotificationLog> list = notificationRepository.findByUserIdOrderBySentAtDesc(userId);
+    @GetMapping("/me")
+    public ResponseEntity<List<NotificationLogResponse>> getMyNotifications(
+            @AuthenticationPrincipal SmartShipPrincipal principal) {
+        List<NotificationLogResponse> list = notificationRepository
+                .findByUserIdOrderBySentAtDesc(principal.userId()).stream()
+                .map(NotificationLogResponse::fromEntity)
+                .toList();
         return ResponseEntity.ok(list);
     }
 
-    // API C: Đánh dấu "Đã đọc" khi bấm vào thông báo
     @PutMapping("/{logId}/read")
-    public ResponseEntity<String> markAsRead(@PathVariable Long logId) {
-        NotificationLog log = notificationRepository.findById(logId).orElse(null);
-        if (log != null) {
-            // 🎯 BÂY GIỜ GỌI HÀM setRead NÓ SẼ XANH RỜN! VÌ ENTITY ĐÃ CÓ BIẾN isRead
-            log.setRead(true);
-            notificationRepository.save(log);
-        }
-        return ResponseEntity.ok("Đã đánh dấu đọc");
+    public ResponseEntity<Map<String, String>> markAsRead(
+            @AuthenticationPrincipal SmartShipPrincipal principal,
+            @PathVariable Long logId) {
+        notificationService.markAsRead(logId, principal.userId());
+        return ResponseEntity.ok(Map.of("message", "Đã đánh dấu đọc"));
     }
 }

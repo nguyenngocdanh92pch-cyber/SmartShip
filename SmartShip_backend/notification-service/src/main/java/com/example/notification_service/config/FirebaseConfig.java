@@ -3,35 +3,51 @@ package com.example.notification_service.config;
 import com.google.auth.oauth2.GoogleCredentials;
 import com.google.firebase.FirebaseApp;
 import com.google.firebase.FirebaseOptions;
+import jakarta.annotation.PostConstruct;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Configuration;
-import jakarta.annotation.PostConstruct; // Lưu ý: Spring Boot 3 dùng jakarta thay vì javax
-import java.io.IOException;
-import java.io.InputStream;
 
+import java.io.FileInputStream;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+@Slf4j
 @Configuration
 public class FirebaseConfig {
 
+    private final String credentialsPath;
+
+    public FirebaseConfig(@Value("${firebase.credentials-path:}") String credentialsPath) {
+        this.credentialsPath = credentialsPath;
+    }
+
     @PostConstruct
     public void init() {
-        try {
-            // Đọc file khóa cấu hình từ thư mục resources
-            InputStream serviceAccount = this.getClass().getClassLoader().getResourceAsStream("firebase-config.json");
-
-            if (serviceAccount == null) {
-                System.out.println("CẢNH BÁO: Chưa tìm thấy file firebase-config.json trong thư mục resources!");
-                return;
-            }
-
+        if (credentialsPath == null || credentialsPath.isBlank()) {
+            log.warn("FIREBASE_CREDENTIALS_PATH is not configured; FCM push notifications will be skipped.");
+            return;
+        }
+        Path path = Path.of(credentialsPath);
+        if (!Files.exists(path)) {
+            log.warn("Firebase credentials file not found at {}; FCM push notifications will be skipped.", credentialsPath);
+            return;
+        }
+        try (FileInputStream serviceAccount = new FileInputStream(path.toFile())) {
             FirebaseOptions options = FirebaseOptions.builder()
                     .setCredentials(GoogleCredentials.fromStream(serviceAccount))
                     .build();
-
             if (FirebaseApp.getApps().isEmpty()) {
                 FirebaseApp.initializeApp(options);
-                System.out.println("Khởi tạo Firebase thành công!");
+                log.info("Initialized Firebase Admin SDK successfully from external path");
             }
         } catch (IOException e) {
-            e.printStackTrace();
+            log.error("Failed to initialize Firebase Admin SDK: {}", e.getMessage());
         }
+    }
+
+    public boolean isInitialized() {
+        return !FirebaseApp.getApps().isEmpty();
     }
 }

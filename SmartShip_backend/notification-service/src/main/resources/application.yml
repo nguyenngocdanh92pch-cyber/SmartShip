@@ -1,16 +1,58 @@
 server:
-  port: 8085
+  port: ${NOTIFICATION_SERVICE_PORT:8085}
+  error:
+    include-message: never
+    include-stacktrace: never
 
 spring:
+  application:
+    name: notification-service
   datasource:
-    url: jdbc:postgresql://localhost:5432/notification_service_db
-
-    username: postgres
-    password: Abc123456
+    url: jdbc:postgresql://${POSTGRES_CORE_HOST:localhost}:${POSTGRES_CORE_PORT:5432}/${NOTIFICATION_DB_NAME:notification_service_db}
+    username: ${POSTGRES_USER:smartship}
+    password: ${POSTGRES_PASSWORD:dev_local_password}
+    driver-class-name: org.postgresql.Driver
   jpa:
     hibernate:
-      ddl-auto: update
-  data:
-    redis:
-      host: localhost
-      port: 6379
+      ddl-auto: ${JPA_DDL_AUTO:update}
+    show-sql: false
+  rabbitmq:
+    host: ${RABBITMQ_HOST:localhost}
+    port: ${RABBITMQ_PORT:5672}
+    username: ${RABBITMQ_USER:smartship_mq}
+    password: ${RABBITMQ_PASSWORD:dev_mq_password}
+    listener:
+      simple:
+        default-requeue-rejected: false
+        retry:
+          enabled: true
+          max-attempts: 3
+          initial-interval: 1000ms
+          multiplier: 2.0
+
+firebase:
+  credentials-path: ${FIREBASE_CREDENTIALS_PATH:}
+
+services:
+  user-service:
+    url: ${USER_SERVICE_URL:http://localhost:8082}
+
+security:
+  gateway-shared-secret: ${GATEWAY_SHARED_SECRET:DevOnlyGatewaySharedSecretMinimum32Chars!}
+  internal-service-secret: ${INTERNAL_SERVICE_SECRET:DevOnlyInternalServiceSecretMin32Chars!}
+  enforce-gateway-signature: ${ENFORCE_GATEWAY_SIGNATURE:true}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: never
+
+springdoc:
+  paths-to-exclude: /internal/**
+
+swagger:
+  server-url: ${SWAGGER_SERVER_URL:http://localhost:8080}

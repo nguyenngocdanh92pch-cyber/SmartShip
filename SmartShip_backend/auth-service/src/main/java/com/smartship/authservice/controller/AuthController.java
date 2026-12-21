@@ -3,17 +3,18 @@ package com.smartship.authservice.controller;
 import com.smartship.authservice.dto.*;
 import com.smartship.authservice.entity.User;
 import com.smartship.authservice.repository.UserRepository;
+import com.smartship.authservice.security.SmartShipPrincipal;
 import com.smartship.authservice.service.AuthService;
-import org.springframework.amqp.rabbit.core.RabbitTemplate;
-import org.springframework.beans.factory.annotation.Autowired;
+import jakarta.validation.Valid;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
-import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
-import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 
-import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
 
 @RestController
@@ -21,107 +22,69 @@ import java.util.Map;
 public class AuthController {
 
     private final AuthService authService;
+    private final UserRepository userRepository;
 
-    @Autowired
-    private UserRepository userRepository;
-
-    @Autowired
-    private RabbitTemplate rabbitTemplate;
-
-    // Khởi tạo bộ mã hóa mật khẩu
-    private PasswordEncoder passwordEncoder = new BCryptPasswordEncoder();
-
-    // Tên queue phải khớp với bên user-service
-    private static final String PROFILE_QUEUE = "user.profile.create.queue";
-
-    public AuthController(AuthService authService) {
+    public AuthController(AuthService authService, UserRepository userRepository) {
         this.authService = authService;
+        this.userRepository = userRepository;
     }
 
     @PostMapping("/register")
-    public ResponseEntity<String> registerUser(@RequestBody RegisterRequest request) {
-
-        // 1. Tạo Entity mới và map dữ liệu từ Request sang
-        User newUser = new User();
-        newUser.setFullName(request.getFullName());
-        newUser.setPhoneNumber(request.getPhoneNumber());
-        newUser.setRole(User.Role.valueOf(request.getRole().toUpperCase()));
-
-        // Mã hóa và gán mật khẩu
-        String rawPassword = request.getPassword();
-        String encodedPassword = passwordEncoder.encode(rawPassword);
-        newUser.setPasswordHash(encodedPassword);
-
-        // 2. Lưu User vào database user_db của auth-service
-        User savedUser = userRepository.save(newUser);
-
-        // 3. Đóng gói dữ liệu gửi sang RabbitMQ (user-service)
-        Map<String, Object> profileData = new HashMap<>();
-        profileData.put("userId", savedUser.getId());
-        profileData.put("role", savedUser.getRole().name());
-
-        if ("DRIVER".equalsIgnoreCase(request.getRole())) {
-            profileData.put("vehicleInfo", request.getVehicleInfo());
-            profileData.put("cccdUrl", request.getCccdUrl());
-            profileData.put("licenseUrl", request.getLicenseUrl());
-        }
-
-        rabbitTemplate.convertAndSend(PROFILE_QUEUE, profileData);
-
-        System.out.println("Đã gửi yêu cầu tạo profile cho User ID: " + savedUser.getId());
-
-        // 4. Trả về kết quả ngay lập tức cho Frontend/Mobile
-        return ResponseEntity.ok("Đăng ký thành công!");
+    public ResponseEntity<Map<String, Object>> registerUser(@Valid @RequestBody RegisterRequest request) {
+        User created = authService.register(request);
+        return ResponseEntity.status(HttpStatus.CREATED).body(Map.of(
+                "message", "Đăng ký thành công!",
+                "userId", created.getId(),
+                "role", created.getRole().name(),
+                "accountStatus", created.getAccountStatus().name()
+        ));
     }
 
     @PostMapping("/login")
-    public ResponseEntity<?> login(@RequestBody LoginRequest request) {
-        try {
-            // Lấy trực tiếp đối tượng AuthResponse đã được xử lý từ tầng Service
-            AuthResponse response = authService.login(request);
-            return ResponseEntity.ok(response);
-        } catch (RuntimeException e) {
-            // Nếu có lỗi (Sai pass, Tài khoản PENDING/LOCKED), ném về lỗi 400 Bad Request
-            return ResponseEntity.badRequest().body(e.getMessage());
-        }
+    public ResponseEntity<AuthResponse> login(@Valid @RequestBody LoginRequest request) {
+        return ResponseEntity.ok(authService.login(request));
     }
 
-    @PutMapping("/update-info/{id}")
-    public ResponseEntity<?> updateUserInfo(@PathVariable Long id, @RequestBody UpdateProfileRequest request) {
-        try {
-            authService.updateUserInfo(id, request.getFullName(), request.getPhone());
-            return ResponseEntity.ok("Cập nhật thông tin thành công và đã phát tín hiệu đồng bộ!");
-        } catch (Exception e) {
-            return ResponseEntity.badRequest().body("Lỗi: " + e.getMessage());
-        }
+    @PostMapping("/refresh")
+    public ResponseEntity<AuthResponse> refresh(@Valid @RequestBody RefreshTokenRequest request) {
+        return ResponseEntity.ok(authService.refreshToken(request));
     }
 
-    @PutMapping("/change-password/{id}")
-    public ResponseEntity<?> changePassword(@PathVariable Long id, @RequestBody ChangePasswordRequest request) {
-        try {
-            authService.changePassword(id, request);
-            return ResponseEntity.ok("Đổi mật khẩu thành công!");
-        } catch (Exception e) {
-            // Nếu sai mật khẩu cũ hoặc không khớp, nó sẽ ném lỗi 400 Bad Request về cho Flutter
-            return ResponseEntity.badRequest().body(e.getMessage());
-        }
+    @PostMapping("/logout")
+    public ResponseEntity<Map<String, String>> logout(
+            @AuthenticationPrincipal SmartShipPrincipal principal,
+            @RequestBody(required = false) RefreshTokenRequest request) {
+        String refreshToken = request != null ? request.getRefreshToken() : null;
+        String jti = principal != null ? principal.tokenJti() : null;
+        authService.logout(jti, refreshToken);
+        return ResponseEntity.ok(Map.of("message", "Đăng xuất thành công!"));
     }
 
-    // =========================================================
-    // API CẤP TÊN VÀ SĐT CHO FRONTEND (API COMPOSITION)
-    // =========================================================
-    @GetMapping("/all-users-info")
-    public ResponseEntity<List<Map<String, Object>>> getAllUsersInfo() {
-        List<User> users = userRepository.findAll();
-        List<Map<String, Object>> result = new ArrayList<>();
+    @PutMapping("/me/info")
+    public ResponseEntity<Map<String, String>> updateMyInfo(
+            @AuthenticationPrincipal SmartShipPrincipal principal,
+            @Valid @RequestBody UpdateProfileRequest request) {
+        authService.updateUserInfo(principal.userId(), request.getFullName(), request.getPhone());
+        return ResponseEntity.ok(Map.of("message", "Cập nhật thông tin thành công!"));
+    }
 
-        for (User u : users) {
-            Map<String, Object> map = new HashMap<>();
-            map.put("userId", u.getId());
-            map.put("fullName", u.getFullName());
-            map.put("phone", u.getPhoneNumber());
-            result.add(map);
-        }
+    @PutMapping("/me/password")
+    public ResponseEntity<Map<String, String>> changeMyPassword(
+            @AuthenticationPrincipal SmartShipPrincipal principal,
+            @Valid @RequestBody ChangePasswordRequest request) {
+        authService.changePassword(principal.userId(), request);
+        return ResponseEntity.ok(Map.of("message", "Đổi mật khẩu thành công! Vui lòng đăng nhập lại."));
+    }
+
+    @GetMapping("/admin/users")
+    @PreAuthorize("hasRole('ADMIN')")
+    public ResponseEntity<Page<UserAuthResponse>> getAllUsers(
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size) {
+        int safeSize = Math.min(Math.max(size, 1), 100);
+        Pageable pageable = PageRequest.of(Math.max(page, 0), safeSize);
+        Page<UserAuthResponse> result = userRepository.findAll(pageable)
+                .map(u -> new UserAuthResponse(u.getId(), u.getFullName(), u.getPhoneNumber(), u.getRole().name()));
         return ResponseEntity.ok(result);
     }
 }

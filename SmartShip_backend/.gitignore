@@ -1,3 +1,23 @@
-notification-service/src/main/resources/firebase-config.json
-shipment-service/src/main/resources/gcp-service-account.json
-user-service/src/main/resources/gcp-credential.json
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+secrets/*
+!secrets/README.md
+**/firebase-config.json
+**/gcp-service-account.json
+**/gcp-credential.json
+
+# Build & Logs
+**/target/
+**/build/
+*.log
+hs_err_pid*.log
+*.bak
+test.txt
+
+# IDE
+.idea/
+*.iml
+.vscode/
+.DS_Store

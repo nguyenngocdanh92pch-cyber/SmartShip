@@ -1,36 +1,56 @@
 server:
-  port: 8087
+  port: ${CHATBOT_SERVICE_PORT:8087}
+  error:
+    include-message: never
+    include-stacktrace: never
 
 spring:
   application:
     name: chatbot-service
-
   datasource:
-    url: jdbc:postgresql://localhost:5433/chatbot_db
-    username: postgres
-    password: 1234
-
+    url: jdbc:postgresql://${POSTGRES_VECTOR_HOST:localhost}:${POSTGRES_VECTOR_PORT:5433}/${CHATBOT_DB_NAME:chatbot_db}
+    username: ${POSTGRES_VECTOR_USER:smartship_vector}
+    password: ${POSTGRES_VECTOR_PASSWORD:dev_vector_password}
   jpa:
     hibernate:
-      ddl-auto: update
-    show-sql: true
-
+      ddl-auto: ${JPA_DDL_AUTO:update}
+    show-sql: false
   data:
     redis:
-      host: localhost
-      port: 6379
-
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
   ai:
     openai:
-      api-key: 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
+      api-key: ${GROQ_API_KEY:dummy-key-replace-in-env}
       base-url: https://api.groq.com/openai
       chat:
         options:
-          model: llama-3.3-70b-versatile
-
+          model: ${GROQ_MODEL:openai/gpt-oss-20b}
+          max-tokens: 512
+          temperature: 0.3
     vectorstore:
       pgvector:
         index-type: HNSW
         distance-type: COSINE_DISTANCE
         dimensions: 384
         initialize-schema: true
+
+security:
+  gateway-shared-secret: ${GATEWAY_SHARED_SECRET:DevOnlyGatewaySharedSecretMinimum32Chars!}
+  enforce-gateway-signature: ${ENFORCE_GATEWAY_SIGNATURE:true}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: never
+
+springdoc:
+  paths-to-exclude: /internal/**
+
+swagger:
+  server-url: ${SWAGGER_SERVER_URL:http://localhost:8080}

@@ -5,76 +5,120 @@ import com.google.cloud.storage.BlobId;
 import com.google.cloud.storage.BlobInfo;
 import com.google.cloud.storage.Storage;
 import com.google.cloud.storage.StorageOptions;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.core.io.Resource;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
+import org.springframework.web.server.ResponseStatusException;
 import vn.edu.shipmentservice.service.GcsStorageService;
 
+import java.io.FileInputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.UUID;
 
+@Slf4j
 @Service
 public class GcsStorageServiceImpl implements GcsStorageService {
 
+    private static final long MAX_FILE_SIZE_BYTES = 5L * 1024 * 1024; // 5MB
+
     private final String bucketName;
-    private Storage storage;
+    private final String projectId;
+    private final String credentialsPath;
+    private volatile Storage storageClient;
 
     public GcsStorageServiceImpl(
-            @Value("${google.cloud.storage.bucket-name:smartship-images-bucket}") String bucketName,
-            @Value("${google.cloud.storage.project-id}") String projectId,
-            @Value("${google.cloud.storage.credentials-path}") Resource credentialsResource) {
-
+            @Value("${gcp.storage.bucket-name}") String bucketName,
+            @Value("${gcp.storage.project-id:smartship-backend}") String projectId,
+            @Value("${gcp.storage.credentials-path:}") String credentialsPath) {
         this.bucketName = bucketName;
-
-        // 🛡️ Giữ logic an toàn: Tránh sập app khi chạy local nếu thiếu file cấu hình JSON
-        try {
-            if (credentialsResource != null && credentialsResource.exists()) {
-                // Đọc thông tin xác thực từ file JSON
-                GoogleCredentials credentials = GoogleCredentials.fromStream(credentialsResource.getInputStream());
-
-                // Khởi tạo dịch vụ Google Cloud Storage
-                this.storage = StorageOptions.newBuilder()
-                        .setProjectId(projectId)
-                        .setCredentials(credentials)
-                        .build()
-                        .getService();
-            } else {
-                System.err.println("⚠️ CẢNH BÁO: Không tìm thấy file credentials JSON trong thư mục resources!");
-            }
-        } catch (Exception e) {
-            System.err.println("⚠️ Lỗi khởi tạo Google Cloud Storage: " + e.getMessage());
-        }
+        this.projectId = projectId;
+        this.credentialsPath = credentialsPath;
     }
 
     @Override
     public String uploadPackageImage(MultipartFile file) throws IOException {
-        // 🛡️ Chặn ngay nếu hệ thống chưa kết nối thành công tới GCS Bucket
-        if (this.storage == null) {
-            throw new IOException("Chưa thể kết nối Google Cloud Storage do thiếu hoặc sai cấu hình file JSON.");
+        if (file == null || file.isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "File ảnh không được để trống");
+        }
+        if (file.getSize() > MAX_FILE_SIZE_BYTES) {
+            throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE, "Kích thước ảnh vượt quá giới hạn 5MB");
         }
 
-        // Xử lý tên file: Thay thế dấu cách bằng dấu gạch ngang để tránh lỗi URL trên Mobile/Flutter
-        String originalFilename = file.getOriginalFilename();
-        if (originalFilename != null) {
-            originalFilename = originalFilename.replaceAll("\\s+", "-");
-        } else {
-            originalFilename = "image.png"; // Tên mặc định phòng trường hợp bị null
+        byte[] header = new byte[12];
+        int bytesRead;
+        try (InputStream is = file.getInputStream()) {
+            bytesRead = is.read(header);
         }
 
-        // Tạo tên file độc nhất bằng UUID để tránh bị ghi đè dữ liệu trên Cloud
-        String fileName = UUID.randomUUID().toString() + "-" + originalFilename;
+        DetectedImage detected = detectImageType(header, bytesRead);
+        if (detected == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Chỉ chấp nhận định dạng ảnh JPEG, PNG hoặc WEBP hợp lệ");
+        }
 
-        // Cấu hình thông tin file đẩy lên GCS Bucket
-        BlobId blobId = BlobId.of(bucketName, fileName);
+        String objectName = "packages/" + UUID.randomUUID() + detected.extension();
+        Storage storage = getOrCreateStorage();
+        BlobId blobId = BlobId.of(bucketName, objectName);
         BlobInfo blobInfo = BlobInfo.newBuilder(blobId)
-                .setContentType(file.getContentType())
+                .setContentType(detected.mimeType())
                 .build();
 
-        // Thực hiện đẩy mảng bytes data của ảnh lên Cloud
-        storage.create(blobInfo, file.getBytes());
+        try (InputStream stream = file.getInputStream()) {
+            storage.createFrom(blobInfo, stream);
+        }
 
-        // Trả về URL public của ảnh phục vụ lưu trữ vào Database
-        return String.format("https://storage.googleapis.com/%s/%s", bucketName, fileName);
+        return String.format("https://storage.googleapis.com/%s/%s", bucketName, objectName);
+    }
+
+    private Storage getOrCreateStorage() throws IOException {
+        if (storageClient == null) {
+            synchronized (this) {
+                if (storageClient == null) {
+                    GoogleCredentials credentials;
+                    if (credentialsPath != null && !credentialsPath.isBlank() && Files.exists(Path.of(credentialsPath))) {
+                        try (FileInputStream fis = new FileInputStream(credentialsPath)) {
+                            credentials = GoogleCredentials.fromStream(fis);
+                        }
+                    } else {
+                        credentials = GoogleCredentials.getApplicationDefault();
+                    }
+                    storageClient = StorageOptions.newBuilder()
+                            .setProjectId(projectId)
+                            .setCredentials(credentials)
+                            .build()
+                            .getService();
+                }
+            }
+        }
+        return storageClient;
+    }
+
+    public static DetectedImage detectImageType(byte[] header, int length) {
+        if (length >= 3
+                && (header[0] & 0xFF) == 0xFF
+                && (header[1] & 0xFF) == 0xD8
+                && (header[2] & 0xFF) == 0xFF) {
+            return new DetectedImage("image/jpeg", ".jpg");
+        }
+        if (length >= 8
+                && (header[0] & 0xFF) == 0x89
+                && header[1] == 0x50 && header[2] == 0x4E && header[3] == 0x47
+                && header[4] == 0x0D && header[5] == 0x0A && header[6] == 0x1A && header[7] == 0x0A) {
+            return new DetectedImage("image/png", ".png");
+        }
+        if (length >= 12
+                && header[0] == 'R' && header[1] == 'I' && header[2] == 'F' && header[3] == 'F'
+                && header[8] == 'W' && header[9] == 'E' && header[10] == 'B' && header[11] == 'P') {
+            return new DetectedImage("image/webp", ".webp");
+        }
+        return null;
+    }
+
+    public record DetectedImage(String mimeType, String extension) {
     }
 }

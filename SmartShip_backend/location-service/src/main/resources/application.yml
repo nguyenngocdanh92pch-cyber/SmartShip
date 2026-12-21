@@ -1,23 +1,43 @@
 server:
-  port: 8084
+  port: ${LOCATION_SERVICE_PORT:8084}
+  error:
+    include-message: never
+    include-stacktrace: never
 
 spring:
-  datasource:
-    url: jdbc:postgresql://localhost:5432/location_service_db
-    username: postgres
-    password: Abc123456
-    driver-class-name: org.postgresql.Driver
-
-  jpa:
-    hibernate:
-      ddl-auto: update
-    show-sql: true
-
+  application:
+    name: location-service
   data:
     mongodb:
-      uri: mongodb://localhost:27017/smartship_location
-
+      uri: ${MONGODB_URI:mongodb://localhost:27017/smartship_location}
+      auto-index-creation: true
     redis:
-      host: localhost
-      port: 6379
-      password:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
+
+cors:
+  allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:5173,http://localhost:3000}
+
+jwt:
+  secret: ${JWT_SECRET:DevOnlyChangeMeInProductionMinimum32BytesSecretKey!}
+
+security:
+  gateway-shared-secret: ${GATEWAY_SHARED_SECRET:DevOnlyGatewaySharedSecretMinimum32Chars!}
+  internal-service-secret: ${INTERNAL_SERVICE_SECRET:DevOnlyInternalServiceSecretMin32Chars!}
+  enforce-gateway-signature: ${ENFORCE_GATEWAY_SIGNATURE:true}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: never
+
+springdoc:
+  paths-to-exclude: /internal/**
+
+swagger:
+  server-url: ${SWAGGER_SERVER_URL:http://localhost:8080}

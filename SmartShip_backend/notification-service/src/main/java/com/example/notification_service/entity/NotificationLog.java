@@ -20,6 +20,7 @@ public class NotificationLog {
     private Long userId;
 
     // 🎯 2. BỔ SUNG BIẾN NÀY ĐỂ LÀM CHỮ IN ĐẬM/IN NHẠT
+    @Builder.Default
     @Column(name = "is_read")
     private boolean isRead = false;
 

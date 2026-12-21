@@ -1,16 +1,16 @@
 package vn.edu.chatbotservice.service;
 
 import vn.edu.chatbotservice.dto.ChatMessageDto;
-import vn.edu.chatbotservice.entity.KnowledgeRule;
+import vn.edu.chatbotservice.dto.KnowledgeRuleRequest;
+import vn.edu.chatbotservice.dto.KnowledgeRuleResponse;
+
 import java.util.List;
 
 public interface ChatbotService {
-    // Hàm chat cũ
     String askQuestion(Long userId, String userMessage);
     List<ChatMessageDto> getChatHistory(Long userId);
-    // Các hàm quản lý tri thức mới
-    KnowledgeRule addRule(KnowledgeRule rule);
-    KnowledgeRule updateRule(Long id, KnowledgeRule updatedRule);
+    KnowledgeRuleResponse addRule(KnowledgeRuleRequest request);
+    KnowledgeRuleResponse updateRule(Long id, KnowledgeRuleRequest request);
     void deleteRule(Long id);
-    List<KnowledgeRule> getAllRules();
+    List<KnowledgeRuleResponse> getAllRules();
 }

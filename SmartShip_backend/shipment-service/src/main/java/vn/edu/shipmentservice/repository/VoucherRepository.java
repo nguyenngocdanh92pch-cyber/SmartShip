@@ -1,18 +1,24 @@
 package vn.edu.shipmentservice.repository;
 
 import org.springframework.data.jpa.repository.JpaRepository;
-import org.springframework.stereotype.Repository;
+import org.springframework.data.jpa.repository.Modifying;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 import vn.edu.shipmentservice.entity.Voucher;
-import java.util.Optional;
-import org.springframework.data.jpa.repository.Query; // THÊM IMPORT NÀY
-import java.util.List;
 
-@Repository
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Optional;
+
 public interface VoucherRepository extends JpaRepository<Voucher, Long> {
 
-    // Tìm Voucher dựa vào mã code (VD: tìm mã CUOITUAN20K)
     Optional<Voucher> findByCode(String code);
 
-    @Query("SELECT v FROM Voucher v WHERE v.isActive = true AND v.validUntil > CURRENT_TIMESTAMP AND v.usedCount < v.usageLimit ORDER BY v.discountAmount DESC")
+    @Query("SELECT v FROM Voucher v WHERE v.isActive = true AND v.validUntil > CURRENT_TIMESTAMP AND v.usedCount < v.usageLimit ORDER BY v.id DESC")
     List<Voucher> findAvailableVouchers();
+
+    @Modifying
+    @Query("UPDATE Voucher v SET v.usedCount = v.usedCount + 1 " +
+            "WHERE v.code = :code AND v.isActive = true AND v.validUntil > :now AND v.usedCount < v.usageLimit")
+    int redeemVoucherAtomically(@Param("code") String code, @Param("now") LocalDateTime now);
 }

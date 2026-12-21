@@ -1,91 +1,224 @@
 package com.smartship.userservice.service;
 
-import com.smartship.userservice.dto.UserProfileDTO;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.smartship.userservice.config.RabbitMQConfig;
+import com.smartship.userservice.dto.TierConfigRequest;
+import com.smartship.userservice.dto.UpdateProfileRequest;
+import com.smartship.userservice.dto.UserStatusChangedEvent;
+import com.smartship.userservice.entity.ProcessedEvent;
 import com.smartship.userservice.entity.TierConfig;
 import com.smartship.userservice.entity.UserProfile;
+import com.smartship.userservice.exception.BusinessException;
+import com.smartship.userservice.repository.ProcessedEventRepository;
 import com.smartship.userservice.repository.TierConfigRepository;
 import com.smartship.userservice.repository.UserProfileRepository;
-import org.springframework.beans.factory.annotation.Autowired;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.amqp.rabbit.core.RabbitTemplate;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import java.util.List;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+@Slf4j
 @Service
 public class UserProfileService {
 
-    @Autowired
-    private UserProfileRepository profileRepository;
+    private final UserProfileRepository profileRepository;
+    private final TierConfigRepository configRepository;
+    private final ProcessedEventRepository processedEventRepository;
+    private final RabbitTemplate rabbitTemplate;
+    private final ObjectMapper objectMapper;
 
-    @Autowired
-    private TierConfigRepository configRepository;
-
-    // HÀM LẤY TẤT CẢ HỒ SƠ
-    public List<UserProfile> getAllProfiles() {
-        return profileRepository.findAll();
+    public UserProfileService(
+            UserProfileRepository profileRepository,
+            TierConfigRepository configRepository,
+            ProcessedEventRepository processedEventRepository,
+            RabbitTemplate rabbitTemplate,
+            ObjectMapper objectMapper) {
+        this.profileRepository = profileRepository;
+        this.configRepository = configRepository;
+        this.processedEventRepository = processedEventRepository;
+        this.rabbitTemplate = rabbitTemplate;
+        this.objectMapper = objectMapper;
     }
 
-    // HÀM LẤY 1 HỒ SƠ
     public UserProfile getProfile(Long userId) {
         return profileRepository.findById(userId).orElse(null);
     }
 
-    // HÀM KÍCH NỔ THĂNG HẠNG: Tính điểm từ tiền cước, tăng đơn & xét hạng tự động
+    public Page<UserProfile> getUsersByRole(String role, Pageable pageable) {
+        return profileRepository.findByRoleIgnoreCase(role, pageable);
+    }
+
+    public Map<String, Object> getDashboardStats() {
+        long activeDrivers = profileRepository.countByRoleIgnoreCaseAndStatusIgnoreCase("DRIVER", "ACTIVE");
+        long totalCustomers = profileRepository.countByRoleIgnoreCase("SENDER");
+        return Map.of(
+                "activeDrivers", activeDrivers,
+                "totalCustomers", totalCustomers
+        );
+    }
+
     @Transactional
-    public void processOrderCompletion(Long userId, double shippingCost) {
-        // 1. Tính điểm: Giao đơn 10,000đ = tích 10 điểm (Tức là chia cho 1000)
-        int pointsEarned = (int) (shippingCost / 1000);
+    public UserProfile updateMyProfile(Long userId, UpdateProfileRequest request) {
+        UserProfile existing = profileRepository.findById(userId)
+                .orElseThrow(() -> new BusinessException(HttpStatus.NOT_FOUND, "Không tìm thấy hồ sơ người dùng"));
 
-        // 2. Kéo dữ liệu khách hàng lên
-        UserProfile profile = profileRepository.findById(userId)
-                .orElseThrow(() -> new RuntimeException("Không tìm thấy Khách hàng với ID: " + userId));
-
-        // 3. Cộng điểm và Tăng tổng số đơn
-        profile.setRewardPoints(profile.getRewardPoints() + pointsEarned);
-        profile.setTotalOrders(profile.getTotalOrders() + 1);
-
-        // 4. Check Rank tự động: Lôi bảng Luật (Tier Configs) từ DB lên
-        List<TierConfig> configs = configRepository.findAll(Sort.by(Sort.Direction.DESC, "minPoints"));
-        for (TierConfig config : configs) {
-            // Dò từ trên xuống (Diamond -> Platinum -> Gold -> ...), qua mốc nào gán mốc đó
-            if (profile.getRewardPoints() >= config.getMinPoints()) {
-                profile.setTier(config.getTierName());
-                break;
-            }
+        if (request.getFullName() != null && !request.getFullName().isBlank()) {
+            existing.setFullName(request.getFullName().trim());
         }
-
-        // 5. Lưu xuống Database
-        profileRepository.save(profile);
+        if (request.getPhone() != null && !request.getPhone().isBlank()) {
+            existing.setPhone(request.getPhone().trim());
+        }
+        if (request.getDefaultAddress() != null) {
+            existing.setDefaultAddress(request.getDefaultAddress().trim());
+        }
+        if (request.getAvatarUrl() != null) {
+            existing.setAvatarUrl(request.getAvatarUrl().trim());
+        }
+        if (request.getVehicleInfo() != null && !request.getVehicleInfo().isBlank()) {
+            validateJson(request.getVehicleInfo());
+            existing.setVehicleInfo(request.getVehicleInfo());
+        }
+        return profileRepository.save(existing);
     }
 
-    // HÀM CỘNG ĐIỂM THỦ CÔNG (Giữ lại từ Bản 1)
-    @Transactional
-    public void addPoints(Long userId, int points) {
-        UserProfile profile = profileRepository.findById(userId).orElseThrow();
-        profile.setRewardPoints(profile.getRewardPoints() + points);
-        profileRepository.save(profile);
-    }
-
-    // HÀM MỚI ĐƯỢC THÊM VÀO ĐỂ SỬA LỖI
     @Transactional
     public UserProfile saveOrUpdateProfile(UserProfile profile) {
         return profileRepository.save(profile);
     }
 
     @Transactional
-    public void addRewardPoints(Long userId, int points) {
-        // Tìm Profile của Tài xế dựa vào userId (Tùy theo Entity của bạn dùng findById hay findByUserId)
+    public void addRewardPoints(Long userId, int points, boolean incrementOrderCount, String eventId) {
+        if (points <= 0 || points > 100_000) {
+            throw new BusinessException(HttpStatus.BAD_REQUEST, "Số điểm thưởng phải lớn hơn 0 và không vượt quá 100.000");
+        }
+        if (eventId != null && !eventId.isBlank()) {
+            if (processedEventRepository.existsById(eventId)) {
+                log.info("Skipping duplicate points eventId={}", eventId);
+                return;
+            }
+            processedEventRepository.save(new ProcessedEvent(eventId));
+        }
+
         UserProfile profile = profileRepository.findById(userId)
-                .orElseThrow(() -> new RuntimeException("Không tìm thấy hồ sơ của tài xế này"));
+                .orElseThrow(() -> new BusinessException(HttpStatus.NOT_FOUND, "Không tìm thấy hồ sơ người dùng"));
 
-        // Lấy điểm hiện tại (nếu trong DB đang null thì gán bằng 0)
         int currentPoints = profile.getRewardPoints() != null ? profile.getRewardPoints() : 0;
+        long updatedPoints = (long) currentPoints + points;
+        if (updatedPoints > Integer.MAX_VALUE) {
+            throw new BusinessException(HttpStatus.BAD_REQUEST, "Điểm thưởng vượt quá giới hạn tối đa");
+        }
 
-        // Cộng thêm điểm thưởng mới
-        profile.setRewardPoints(currentPoints + points);
-
-        // Lưu xuống DB
+        profile.setRewardPoints((int) updatedPoints);
+        if (incrementOrderCount) {
+            int orders = profile.getTotalOrders() != null ? profile.getTotalOrders() : 0;
+            profile.setTotalOrders(orders + 1);
+        }
+        recalculateTier(profile);
         profileRepository.save(profile);
-        System.out.println("🎉 Đã cộng " + points + " điểm cho tài xế ID: " + userId);
+        log.info("Awarded {} points to userId={}, newPoints={}, tier={}", points, userId, profile.getRewardPoints(), profile.getTier());
+    }
+
+    @Transactional
+    public void updateDriverStatus(Long userId, String newStatus) {
+        UserProfile profile = profileRepository.findById(userId)
+                .orElseThrow(() -> new BusinessException(HttpStatus.NOT_FOUND, "Không tìm thấy hồ sơ tài xế"));
+
+        String normalized = newStatus.toUpperCase();
+        if (!List.of("ACTIVE", "PENDING", "LOCKED", "REJECTED").contains(normalized)) {
+            throw new BusinessException(HttpStatus.BAD_REQUEST, "Trạng thái không hợp lệ");
+        }
+
+        profile.setStatus(normalized);
+        profileRepository.save(profile);
+
+        UserStatusChangedEvent event = new UserStatusChangedEvent(userId, normalized);
+        runAfterCommit(() -> {
+            rabbitTemplate.convertAndSend(
+                    RabbitMQConfig.EVENTS_EXCHANGE,
+                    RabbitMQConfig.RK_USER_STATUS_CHANGED,
+                    event);
+            log.info("Published user.status.changed userId={} status={}", userId, normalized);
+        });
+    }
+
+    @Transactional
+    public void updateTierConfigsAndApply(List<TierConfigRequest> requests) {
+        if (requests == null || requests.isEmpty()) {
+            throw new BusinessException(HttpStatus.BAD_REQUEST, "Danh sách cấu hình hạng không được trống");
+        }
+
+        Map<String, Integer> thresholds = new HashMap<>();
+        thresholds.put("BRONZE", 0);
+        thresholds.put("SILVER", 2500);
+        thresholds.put("GOLD", 5000);
+        thresholds.put("PLATINUM", 10000);
+        thresholds.put("DIAMOND", 20000);
+
+        for (TierConfigRequest req : requests) {
+            thresholds.put(req.getTierName().toUpperCase(), req.getMinPoints());
+        }
+
+        int silver = thresholds.get("SILVER");
+        int gold = thresholds.get("GOLD");
+        int platinum = thresholds.get("PLATINUM");
+        int diamond = thresholds.get("DIAMOND");
+
+        if (!(0 <= silver && silver < gold && gold < platinum && platinum < diamond)) {
+            throw new BusinessException(HttpStatus.BAD_REQUEST,
+                    "Mốc điểm phải tăng dần nghiêm ngặt: BRONZE (0) <= SILVER < GOLD < PLATINUM < DIAMOND");
+        }
+
+        for (Map.Entry<String, Integer> entry : thresholds.entrySet()) {
+            TierConfig config = configRepository.findByTierNameIgnoreCase(entry.getKey())
+                    .orElseGet(TierConfig::new);
+            config.setTierName(entry.getKey());
+            config.setMinPoints(entry.getValue());
+            configRepository.save(config);
+        }
+
+        profileRepository.updateAllUserTiers(silver, gold, platinum, diamond);
+    }
+
+    private void recalculateTier(UserProfile profile) {
+        List<TierConfig> configs = configRepository.findAll(Sort.by(Sort.Direction.DESC, "minPoints"));
+        int points = profile.getRewardPoints() != null ? profile.getRewardPoints() : 0;
+        for (TierConfig config : configs) {
+            if (points >= config.getMinPoints()) {
+                profile.setTier(config.getTierName());
+                return;
+            }
+        }
+        profile.setTier("BRONZE");
+    }
+
+    private void validateJson(String rawJson) {
+        try {
+            objectMapper.readTree(rawJson);
+        } catch (Exception ex) {
+            throw new BusinessException(HttpStatus.BAD_REQUEST, "vehicleInfo phải là chuỗi JSON hợp lệ");
+        }
+    }
+
+    private void runAfterCommit(Runnable action) {
+        if (TransactionSynchronizationManager.isActualTransactionActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    action.run();
+                }
+            });
+        } else {
+            action.run();
+        }
     }
 }

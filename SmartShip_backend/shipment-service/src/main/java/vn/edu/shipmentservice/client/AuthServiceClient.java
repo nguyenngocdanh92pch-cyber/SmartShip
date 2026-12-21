@@ -1,20 +1,43 @@
 package vn.edu.shipmentservice.client;
 
-import org.springframework.cloud.openfeign.FeignClient;
-import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.PathVariable;
-import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.RequestParam;
-import vn.edu.shipmentservice.config.FeignConfig;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.core.ParameterizedTypeReference;
+import org.springframework.stereotype.Component;
+import org.springframework.web.client.RestClient;
 import vn.edu.shipmentservice.dto.UserAuthDTO;
 
+import java.util.Collection;
+import java.util.Collections;
+import java.util.Map;
+import java.util.stream.Collectors;
 
-@FeignClient(name = "auth-service", url = "http://localhost:8081", configuration = FeignConfig.class)
-public interface AuthServiceClient {
+@Slf4j
+@Component
+public class AuthServiceClient {
 
-    // CHÚ Ý: Thay đổi đường dẫn này cho khớp với API lấy thông tin User bên Auth Service
-    @GetMapping("/users/{id}/profile")
-    UserAuthDTO getUserProfile(@PathVariable("id") Long id);
+    private final RestClient restClient;
 
+    public AuthServiceClient(@Qualifier("authServiceRestClient") RestClient restClient) {
+        this.restClient = restClient;
+    }
+
+    public Map<Long, UserAuthDTO> getUsersBatch(Collection<Long> ids) {
+        if (ids == null || ids.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        String idsParam = ids.stream().distinct().map(String::valueOf).collect(Collectors.joining(","));
+        try {
+            Map<Long, UserAuthDTO> result = restClient.get()
+                    .uri(uriBuilder -> uriBuilder.path("/internal/auth/users/batch")
+                            .queryParam("ids", idsParam)
+                            .build())
+                    .retrieve()
+                    .body(new ParameterizedTypeReference<>() {});
+            return result != null ? result : Collections.emptyMap();
+        } catch (Exception ex) {
+            log.warn("Failed to batch-fetch user profiles from auth-service: {}", ex.getMessage());
+            return Collections.emptyMap();
+        }
+    }
 }
-

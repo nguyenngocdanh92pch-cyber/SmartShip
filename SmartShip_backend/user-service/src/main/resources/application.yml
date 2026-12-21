@@ -1,25 +1,59 @@
-spring:
-  datasource:
-    url: jdbc:postgresql://localhost:5432/user_profiles_db
-    username: postgres
-    password: Abc123456
-    driver-class-name: org.postgresql.Driver
+server:
+  port: ${USER_SERVICE_PORT:8082}
+  error:
+    include-message: never
+    include-stacktrace: never
 
+spring:
+  application:
+    name: user-service
+  servlet:
+    multipart:
+      max-file-size: 5MB
+      max-request-size: 6MB
+  datasource:
+    url: jdbc:postgresql://${POSTGRES_CORE_HOST:localhost}:${POSTGRES_CORE_PORT:5432}/${USER_DB_NAME:user_profiles_db}
+    username: ${POSTGRES_USER:smartship}
+    password: ${POSTGRES_PASSWORD:dev_local_password}
+    driver-class-name: org.postgresql.Driver
   jpa:
     hibernate:
-      ddl-auto: update
-    show-sql: true
-    properties:
-      hibernate:
-        dialect: org.hibernate.dialect.PostgreSQLDialect
-
+      ddl-auto: ${JPA_DDL_AUTO:update}
+    show-sql: false
   rabbitmq:
-    host: localhost
-    port: 5672
-    username: guest
-    password: guest
+    host: ${RABBITMQ_HOST:localhost}
+    port: ${RABBITMQ_PORT:5672}
+    username: ${RABBITMQ_USER:smartship_mq}
+    password: ${RABBITMQ_PASSWORD:dev_mq_password}
+    listener:
+      simple:
+        default-requeue-rejected: false
+        retry:
+          enabled: true
+          max-attempts: 3
+          initial-interval: 1000ms
+          multiplier: 2.0
 
-server:
-  port: 8082
 gcp:
-  bucket-name: smartship-storage-cuong123
+  bucket-name: ${GCP_USER_BUCKET:smartship-danh}
+  credentials-path: ${GOOGLE_APPLICATION_CREDENTIALS:}
+
+security:
+  gateway-shared-secret: ${GATEWAY_SHARED_SECRET:DevOnlyGatewaySharedSecretMinimum32Chars!}
+  internal-service-secret: ${INTERNAL_SERVICE_SECRET:DevOnlyInternalServiceSecretMin32Chars!}
+  enforce-gateway-signature: ${ENFORCE_GATEWAY_SIGNATURE:true}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: never
+
+springdoc:
+  paths-to-exclude: /internal/**
+
+swagger:
+  server-url: ${SWAGGER_SERVER_URL:http://localhost:8080}

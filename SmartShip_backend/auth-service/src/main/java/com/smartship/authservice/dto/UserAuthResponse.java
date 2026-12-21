@@ -1,31 +1,20 @@
 package com.smartship.authservice.dto;
 
+import lombok.AllArgsConstructor;
+import lombok.Data;
+import lombok.NoArgsConstructor;
+
+@Data
+@AllArgsConstructor
+@NoArgsConstructor
 public class UserAuthResponse {
     private Long userId;
     private String fullName;
-
-    // Constructors
-    public UserAuthResponse() {}
+    private String phoneNumber;
+    private String role;
 
     public UserAuthResponse(Long userId, String fullName) {
         this.userId = userId;
-        this.fullName = fullName;
-    }
-
-    // Getters and Setters
-    public Long getUserId() {
-        return userId;
-    }
-
-    public void setUserId(Long userId) {
-        this.userId = userId;
-    }
-
-    public String getFullName() {
-        return fullName;
-    }
-
-    public void setFullName(String fullName) {
         this.fullName = fullName;
     }
 }

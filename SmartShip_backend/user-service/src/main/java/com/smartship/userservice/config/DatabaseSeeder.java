@@ -2,49 +2,42 @@ package com.smartship.userservice.config;
 
 import com.smartship.userservice.entity.TierConfig;
 import com.smartship.userservice.repository.TierConfigRepository;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.CommandLineRunner;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Profile;
 
-import java.util.List;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
+@Slf4j
 @Configuration
+@Profile("!test")
 public class DatabaseSeeder {
 
     @Bean
     public CommandLineRunner seedTierData(TierConfigRepository repository) {
         return args -> {
-            if (repository.count() < 5) {
+            Map<String, Integer> defaults = new LinkedHashMap<>();
+            defaults.put("BRONZE", 0);
+            defaults.put("SILVER", 2500);
+            defaults.put("GOLD", 5000);
+            defaults.put("PLATINUM", 10000);
+            defaults.put("DIAMOND", 20000);
 
-                // Xóa sạch hệ thống cũ
-                repository.deleteAll();
-
-                // Khởi tạo hệ thống 5 mốc thăng hạng
-                TierConfig tier1 = new TierConfig();
-                tier1.setTierName("BRONZE");
-                tier1.setMinPoints(0);
-
-                TierConfig tier2 = new TierConfig();
-                tier2.setTierName("SILVER");
-                tier2.setMinPoints(2500);
-
-                TierConfig tier3 = new TierConfig();
-                tier3.setTierName("GOLD");
-                tier3.setMinPoints(5000);
-
-                TierConfig tier4 = new TierConfig();
-                tier4.setTierName("PLATINUM");
-                tier4.setMinPoints(10000);
-
-                TierConfig tier5 = new TierConfig();
-                tier5.setTierName("DIAMOND");
-                tier5.setMinPoints(20000);
-
-                // Tự động lưu 5 mốc này xuống DB
-                repository.saveAll(List.of(tier1, tier2, tier3, tier4, tier5));
-                System.out.println("✅ Tự động khởi tạo hệ thống 5 mốc Tier thành công!");
-            } else {
-                System.out.println("✅ Hệ thống Tier đã có dữ liệu, bỏ qua bước khởi tạo!");
+            int created = 0;
+            for (Map.Entry<String, Integer> entry : defaults.entrySet()) {
+                if (!repository.existsByTierNameIgnoreCase(entry.getKey())) {
+                    TierConfig config = new TierConfig();
+                    config.setTierName(entry.getKey());
+                    config.setMinPoints(entry.getValue());
+                    repository.save(config);
+                    created++;
+                }
+            }
+            if (created > 0) {
+                log.info("Idempotently seeded {} default tier configs", created);
             }
         };
     }

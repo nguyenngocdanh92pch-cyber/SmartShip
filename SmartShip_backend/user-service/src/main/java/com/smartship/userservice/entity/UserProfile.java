@@ -1,7 +1,6 @@
 package com.smartship.userservice.entity;
 
-import com.fasterxml.jackson.annotation.JsonProperty;
-import jakarta.persistence.*; // Sử dụng cho Spring Boot 3.x
+import jakarta.persistence.*;
 import lombok.Getter;
 import lombok.Setter;
 import org.hibernate.annotations.JdbcTypeCode;
@@ -12,16 +11,19 @@ import org.hibernate.type.SqlTypes;
 @Getter
 @Setter
 public class UserProfile {
+
     @Id
     @Column(name = "user_id")
     private Long userId;
 
-    // UserProfile.java
-    @Column(name = "full_name")
+    @Column(name = "full_name", length = 100)
     private String fullName;
 
-    @Column(name = "phone")
+    @Column(name = "phone", length = 15)
     private String phone;
+
+    @Column(name = "role", length = 20)
+    private String role = "SENDER";
 
     private String avatarUrl;
     private String defaultAddress;
@@ -35,18 +37,21 @@ public class UserProfile {
     private String vehicleRegUrl;
 
     @JdbcTypeCode(SqlTypes.JSON)
-    @Column(columnDefinition = "jsonb") // Lưu thông tin xe dạng JSON [cite: 101, 175]
+    @Column(columnDefinition = "jsonb")
     private String vehicleInfo;
 
-    @Column(name = "reward_points")
-    private Integer rewardPoints = 0; // Điểm thưởng mặc định là 0 [cite: 102, 176]
+    @Column(name = "reward_points", nullable = false)
+    private Integer rewardPoints = 0;
 
-    @Column(name = "total_orders")
+    @Column(name = "total_orders", nullable = false)
     private Integer totalOrders = 0;
 
-    @Column(name = "tier")
+    @Column(name = "tier", nullable = false, length = 20)
     private String tier = "BRONZE";
 
-    @Column(name = "status")
+    @Column(name = "status", nullable = false, length = 20)
     private String status = "ACTIVE";
+
+    @Version
+    private Long version;
 }

@@ -1,59 +1,66 @@
 server:
-  port: 8083
+  port: ${SHIPMENT_SERVICE_PORT:8083}
   error:
-    include-message: always
-    include-binding-errors: always
+    include-message: never
+    include-binding-errors: never
     include-stacktrace: never
 
 spring:
   application:
     name: shipment-service
-
-  datasource:
-    url: jdbc:postgresql://localhost:5432/shipment_service_db
-    username: postgres
-    password: Abc123456
-    driver-class-name: org.postgresql.Driver
-
-  jpa:
-    database-platform: org.hibernate.dialect.PostgreSQLDialect
-    hibernate:
-      ddl-auto: update
-    show-sql: true
-    properties:
-      hibernate:
-        format_sql: true
-        globally_quoted_identifiers: true
-    defer-datasource-initialization: true
-
-  docker:
-    compose:
-      enabled: false
-
   servlet:
     multipart:
-      enabled: true
-      max-file-size: 10MB
-      max-request-size: 15MB
+      max-file-size: 5MB
+      max-request-size: 25MB
+  datasource:
+    url: jdbc:postgresql://${POSTGRES_CORE_HOST:localhost}:${POSTGRES_CORE_PORT:5432}/${SHIPMENT_DB_NAME:shipment_service_db}
+    username: ${POSTGRES_USER:smartship}
+    password: ${POSTGRES_PASSWORD:dev_local_password}
+    driver-class-name: org.postgresql.Driver
+  jpa:
+    hibernate:
+      ddl-auto: ${JPA_DDL_AUTO:update}
+    show-sql: false
+  rabbitmq:
+    host: ${RABBITMQ_HOST:localhost}
+    port: ${RABBITMQ_PORT:5672}
+    username: ${RABBITMQ_USER:smartship_mq}
+    password: ${RABBITMQ_PASSWORD:dev_mq_password}
 
-google:
-  cloud:
-    storage:
-      bucket-name: smartship-shipment-danh
-      project-id: smartship-backend
-      credentials-path: classpath:gcp-service-account.json
+gcp:
+  storage:
+    bucket-name: ${GCP_SHIPMENT_BUCKET:smartship-danh}
+    project-id: ${GCP_PROJECT_ID:smartship-backend}
+    credentials-path: ${GOOGLE_APPLICATION_CREDENTIALS:}
 
-# ================= VNPAY CONFIG =================
 vnpay:
-  tmnCode: 18LYBG10
-  hashSecret: 803GSXDSSBGRF9CX9CLPO659AA6SF4PR
-  payUrl: https://sandbox.vnpayment.vn/paymentv2/vpcpay.html
-  # Link này VNPay sẽ gọi về sau khi khách quét mặt hoặc quẹt thẻ xong (Qua cổng API Gateway 8080)
-  returnUrl: http://192.168.1.12:8080/shipments/payments/vnpay-return
+  tmnCode: ${VNPAY_TMN_CODE:DEV_TMN_CODE}
+  hashSecret: ${VNPAY_HASH_SECRET:DEV_ONLY_VNPAY_SECRET_KEY}
+  payUrl: ${VNPAY_PAY_URL:https://sandbox.vnpayment.vn/paymentv2/vpcpay.html}
+  returnUrl: ${VNPAY_RETURN_URL:http://localhost:8080/shipments/payments/vnpay-return}
 
-logging:
-  level:
-    root: INFO
-    org.hibernate.SQL: DEBUG         # In ra toàn bộ câu lệnh SQL chạy ngầm
-    org.hibernate.orm.jdbc.bind: TRACE # In ra chính xác các giá trị (tham số) truyền vào DB
-    org.springframework.web: DEBUG   # Theo dõi sát sao các request gọi từ Frontend vào Controller
+services:
+  auth-service:
+    url: ${AUTH_SERVICE_URL:http://localhost:8081}
+  routing-service:
+    url: ${ROUTING_SERVICE_URL:http://localhost:8086}
+
+security:
+  gateway-shared-secret: ${GATEWAY_SHARED_SECRET:DevOnlyGatewaySharedSecretMinimum32Chars!}
+  internal-service-secret: ${INTERNAL_SERVICE_SECRET:DevOnlyInternalServiceSecretMin32Chars!}
+  enforce-gateway-signature: ${ENFORCE_GATEWAY_SIGNATURE:true}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: never
+
+springdoc:
+  paths-to-exclude: /internal/**
+
+swagger:
+  server-url: ${SWAGGER_SERVER_URL:http://localhost:8080}

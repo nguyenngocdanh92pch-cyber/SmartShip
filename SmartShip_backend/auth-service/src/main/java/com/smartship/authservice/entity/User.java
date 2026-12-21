@@ -1,31 +1,50 @@
 package com.smartship.authservice.entity;
 
 import jakarta.persistence.*;
-import lombok.Data;
+import lombok.Getter;
+import lombok.NoArgsConstructor;
+import lombok.Setter;
+import lombok.ToString;
+
 import java.time.LocalDateTime;
 
 @Entity
 @Table(name = "users")
-@Data
+@Getter
+@Setter
+@NoArgsConstructor
+@ToString(exclude = "passwordHash")
 public class User {
+
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
-    private Long id; // [cite: 163]
+    private Long id;
 
-    @Column(name = "phone_number", unique = true, nullable = false)
-    private String phoneNumber; // [cite: 164]
+    @Column(name = "phone_number", unique = true, nullable = false, length = 15)
+    private String phoneNumber;
 
     @Column(name = "password_hash", nullable = false)
-    private String passwordHash; // [cite: 165]
+    private String passwordHash;
 
-    @Column(name = "full_name")
-    private String fullName; // [cite: 166]
+    @Column(name = "full_name", nullable = false, length = 100)
+    private String fullName;
 
     @Enumerated(EnumType.STRING)
-    private Role role; // [cite: 167]
+    @Column(nullable = false, length = 20)
+    private Role role;
 
-    @Column(name = "created_at")
-    private LocalDateTime createdAt = LocalDateTime.now(); // [cite: 168]
+    @Enumerated(EnumType.STRING)
+    @Column(name = "account_status", nullable = false, length = 20)
+    private AccountStatus accountStatus = AccountStatus.ACTIVE;
 
-    public enum Role { SENDER, DRIVER }
+    @Column(name = "created_at", nullable = false, updatable = false)
+    private LocalDateTime createdAt = LocalDateTime.now();
+
+    public enum Role {
+        SENDER, DRIVER, ADMIN
+    }
+
+    public enum AccountStatus {
+        ACTIVE, PENDING, LOCKED, REJECTED
+    }
 }

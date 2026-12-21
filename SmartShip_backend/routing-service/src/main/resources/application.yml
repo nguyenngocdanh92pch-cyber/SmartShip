@@ -1,5 +1,38 @@
 server:
-  port: 8086
+  port: ${ROUTING_SERVICE_PORT:8086}
+  error:
+    include-message: never
+    include-stacktrace: never
+
+spring:
+  application:
+    name: routing-service
 
 mapbox:
-  access-token: "pk.eyJ1IjoibmdvY2RhbmgwMjAzMjAwNSIsImEiOiJjbW85ZmluejMwOGs4MndvaXU1MDc4aG1xIn0.R9tJL97Mm909Xwt1GE4I3w"
+  access-token: ${MAPBOX_ACCESS_TOKEN:}
+
+services:
+  shipment-service:
+    url: ${SHIPMENT_SERVICE_URL:http://localhost:8083}
+  location-service:
+    url: ${LOCATION_SERVICE_URL:http://localhost:8084}
+
+security:
+  gateway-shared-secret: ${GATEWAY_SHARED_SECRET:DevOnlyGatewaySharedSecretMinimum32Chars!}
+  internal-service-secret: ${INTERNAL_SERVICE_SECRET:DevOnlyInternalServiceSecretMin32Chars!}
+  enforce-gateway-signature: ${ENFORCE_GATEWAY_SIGNATURE:true}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: never
+
+springdoc:
+  paths-to-exclude: /internal/**
+
+swagger:
+  server-url: ${SWAGGER_SERVER_URL:http://localhost:8080}

@@ -1,58 +1,150 @@
 server:
-  port: 8080 # Cổng duy nhất giao tiếp với thế giới bên ngoài
+  port: ${GATEWAY_PORT:8080}
   address: 0.0.0.0
 
 spring:
   application:
     name: api-gateway
-  codec:
-    max-in-memory-size: 15MB
+  http:
+    codecs:
+      max-in-memory-size: 15MB
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
   cloud:
     gateway:
-      globalcors:
-        corsConfigurations:
-          '[/**]':
-            allowedOrigins: "*"
-            allowedMethods: "*"
-            allowedHeaders: "*"
-      routes:
-        # Lối đi số 1: Dành cho Shipment Service
-        - id: shipment-service
-          uri: http://localhost:8083    # Đích đến
-          predicates:
-            - Path=/shipments/** # Nếu URL bắt đầu bằng /shipments thì rẽ vào đây
+      server:
+        webflux:
+          httpclient:
+            connect-timeout: 5000
+            response-timeout: ${GATEWAY_RESPONSE_TIMEOUT:30s}
+          routes:
+            - id: auth-service
+              uri: ${AUTH_SERVICE_URL:http://localhost:8081}
+              predicates:
+                - Path=/auth/**
 
-        # Lối đi số 2: Dành cho Routing Service
-        - id: routing-service
-          uri: http://localhost:8086    # Đích đến
-          predicates:
-            - Path=/routing/** # Nếu URL bắt đầu bằng /routing thì rẽ vào đây
+            - id: user-service
+              uri: ${USER_SERVICE_URL:http://localhost:8082}
+              predicates:
+                - Path=/users/**
 
-        # Lối đi số 3: Dành cho Auth Service
-        - id: auth-service
-          uri: http://localhost:8081
-          predicates:
-            - Path=/auth/**
+            - id: shipment-service
+              uri: ${SHIPMENT_SERVICE_URL:http://localhost:8083}
+              predicates:
+                - Path=/shipments/**
 
-        # Lối đi số 4: Dành cho User Service
-        - id: user-service
-          uri: http://localhost:8082
-          predicates:
-            - Path=/users/**
+            - id: location-service
+              uri: ${LOCATION_SERVICE_URL:http://localhost:8084}
+              predicates:
+                - Path=/location/**
 
-        # Lối đi số 5: Dành cho Location Service
-        - id: location-service
-          uri: http://localhost:8084
-          predicates:
-            - Path=/location/**
+            - id: location-websocket
+              uri: ${LOCATION_WS_URL:ws://localhost:8084}
+              predicates:
+                - Path=/ws-location/**
 
-        # Lối đi số 6: Dành cho Notification Service
-        - id: notification-service
-          uri: http://localhost:8085
-          predicates:
-            - Path=/api/notifications/** # 🎯 ĐÃ THÊM CHỮ /api VÀO ĐÂY
+            - id: notification-service
+              uri: ${NOTIFICATION_SERVICE_URL:http://localhost:8085}
+              predicates:
+                - Path=/api/notifications/**, /promotions/**
 
-        - id: chatbot-service
-          uri: http://localhost:8087
-          predicates:
-            - Path=/chatbot/**
+            - id: routing-service
+              uri: ${ROUTING_SERVICE_URL:http://localhost:8086}
+              predicates:
+                - Path=/routing/**
+
+            - id: chatbot-service
+              uri: ${CHATBOT_SERVICE_URL:http://localhost:8087}
+              predicates:
+                - Path=/chatbot/**
+
+            # --- Aggregated OpenAPI 3 Docs Routes ---
+            - id: auth-service-docs
+              uri: ${AUTH_SERVICE_URL:http://localhost:8081}
+              predicates:
+                - Path=/v3/api-docs/auth
+              filters:
+                - SetPath=/v3/api-docs
+
+            - id: user-service-docs
+              uri: ${USER_SERVICE_URL:http://localhost:8082}
+              predicates:
+                - Path=/v3/api-docs/users
+              filters:
+                - SetPath=/v3/api-docs
+
+            - id: shipment-service-docs
+              uri: ${SHIPMENT_SERVICE_URL:http://localhost:8083}
+              predicates:
+                - Path=/v3/api-docs/shipments
+              filters:
+                - SetPath=/v3/api-docs
+
+            - id: location-service-docs
+              uri: ${LOCATION_SERVICE_URL:http://localhost:8084}
+              predicates:
+                - Path=/v3/api-docs/location
+              filters:
+                - SetPath=/v3/api-docs
+
+            - id: notification-service-docs
+              uri: ${NOTIFICATION_SERVICE_URL:http://localhost:8085}
+              predicates:
+                - Path=/v3/api-docs/notifications
+              filters:
+                - SetPath=/v3/api-docs
+
+            - id: routing-service-docs
+              uri: ${ROUTING_SERVICE_URL:http://localhost:8086}
+              predicates:
+                - Path=/v3/api-docs/routing
+              filters:
+                - SetPath=/v3/api-docs
+
+            - id: chatbot-service-docs
+              uri: ${CHATBOT_SERVICE_URL:http://localhost:8087}
+              predicates:
+                - Path=/v3/api-docs/chatbot
+              filters:
+                - SetPath=/v3/api-docs
+
+springdoc:
+  swagger-ui:
+    path: /swagger-ui.html
+    persist-authorization: true
+    urls:
+      - name: 1. Auth Service
+        url: /v3/api-docs/auth
+      - name: 2. User Service
+        url: /v3/api-docs/users
+      - name: 3. Shipment Service
+        url: /v3/api-docs/shipments
+      - name: 4. Location Service
+        url: /v3/api-docs/location
+      - name: 5. Notification Service
+        url: /v3/api-docs/notifications
+      - name: 6. Routing Service
+        url: /v3/api-docs/routing
+      - name: 7. Chatbot Service
+        url: /v3/api-docs/chatbot
+
+cors:
+  allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:5173,http://localhost:3000}
+
+jwt:
+  secret: ${JWT_SECRET:DevOnlyChangeMeInProductionMinimum32BytesSecretKey!}
+
+security:
+  gateway-shared-secret: ${GATEWAY_SHARED_SECRET:DevOnlyGatewaySharedSecretMinimum32Chars!}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: never

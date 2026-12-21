@@ -6,4 +6,5 @@ import vn.edu.chatbotservice.entity.KnowledgeRule;
 
 @Repository
 public interface KnowledgeRuleRepository extends JpaRepository<KnowledgeRule, Long> {
+    boolean existsByTitleIgnoreCase(String title);
 }
