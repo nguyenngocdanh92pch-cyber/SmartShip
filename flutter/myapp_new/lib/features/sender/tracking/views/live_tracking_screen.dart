@@ -7,6 +7,7 @@ import 'package:stomp_dart_client/stomp_config.dart';
 import 'package:stomp_dart_client/stomp_frame.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/utils/api_config.dart';
+import '../../../../core/utils/session_manager.dart';
 
 class LiveTrackingScreen extends StatefulWidget {
   final int driverId;
@@ -28,16 +29,9 @@ class LiveTrackingScreen extends StatefulWidget {
 
 class _LiveTrackingScreenState extends State<LiveTrackingScreen> {
   final MapController _mapController = MapController();
-  late StompClient _stompClient;
-  LatLng? _driverLocation; // T?a d? t�i x? thay d?i li�n t?c
-
-  // THAY IP TH�NH IP M�Y B?N - Ch� � port 8084 c?a LocationService
-  // D�ng giao th?c ws:// cho WebSocket
-  final String _wsUrl = "ws://${ApiConfig.baseUrl}/ws-location";
-
-  // Token Mapbox c?a b?n
-  final String _mapboxToken =
-      "pk.eyJ1IjoibmdvY2RhbmgwMjAzMjAwNSIsImEiOiJjbW85ZmluejMwOGs4MndvaXU1MDc4aG1xIn0.R9tJL97Mm909Xwt1GE4I3w";
+  StompClient? _stompClient;
+  LatLng? _driverLocation;
+  String? _connectionError;
 
   @override
   void initState() {
@@ -45,33 +39,55 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen> {
     _connectWebSocket();
   }
 
-  void _connectWebSocket() {
+  Future<void> _connectWebSocket() async {
+    final token = await SessionManager.getToken();
+    if (token == null || token.isEmpty) {
+      if (mounted) {
+        setState(() {
+          _connectionError = 'Phiên đăng nhập hết hạn. Vui lòng đăng nhập lại.';
+        });
+      }
+      return;
+    }
+
+    final wsUrl = ApiConfig.buildWsLocationUrl();
     _stompClient = StompClient(
       config: StompConfig(
-        url: _wsUrl,
+        url: wsUrl,
+        stompConnectHeaders: {'Authorization': 'Bearer $token'},
+        webSocketConnectHeaders: {'Authorization': 'Bearer $token'},
         onConnect: _onConnect,
-        onWebSocketError: (dynamic error) => debugPrint(error.toString()),
+        onStompError: (StompFrame frame) {
+          debugPrint('STOMP error: ${frame.body}');
+          if (mounted) {
+            setState(() {
+              _connectionError = 'Không thể xác thực kết nối định vị thời gian thực.';
+            });
+          }
+        },
+        onWebSocketError: (dynamic error) {
+          debugPrint('WebSocket error: $error');
+        },
       ),
     );
-    _stompClient.activate();
+    _stompClient?.activate();
   }
 
   void _onConnect(StompFrame frame) {
-    debugPrint("? �� k?t n?i WebSocket th�nh c�ng!");
-    // L?ng nghe d�ng k�nh c?a �ng t�i x? dang giao don n�y
-    _stompClient.subscribe(
+    debugPrint('Đã kết nối WebSocket STOMP thành công!');
+    _stompClient?.subscribe(
       destination: '/topic/driver/${widget.driverId}',
       callback: (StompFrame frame) {
         if (frame.body != null) {
-          Map<String, dynamic> data = jsonDecode(frame.body!);
-          if (mounted) {
+          final Map<String, dynamic> data = jsonDecode(frame.body!);
+          final lat = (data['lat'] as num?)?.toDouble();
+          final lng = (data['lng'] as num?)?.toDouble();
+          if (lat != null && lng != null && mounted) {
             setState(() {
-              // C?p nh?t t?a d? m?i
-              _driverLocation = LatLng(data['lat'], data['lng']);
-
-              // T? d?ng di chuy?n camera b?n d? theo t�i x?
-              _mapController.move(_driverLocation!, 15.0);
+              _driverLocation = LatLng(lat, lng);
+              _connectionError = null;
             });
+            _mapController.move(_driverLocation!, 15.0);
           }
         }
       },
@@ -80,29 +96,39 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen> {
 
   @override
   void dispose() {
-    _stompClient.deactivate();
+    _stompClient?.deactivate();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    // �i?m d?n (Giao h�ng)
     final deliveryPoint = LatLng(widget.deliveryLat, widget.deliveryLng);
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text("T�i x? dang tr�n du?ng"),
+        title: const Text('Tài xế đang trên đường'),
         backgroundColor: AppColors.primary,
         foregroundColor: Colors.white,
       ),
-      body: _driverLocation == null
+      body: _connectionError != null
+          ? Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Text(
+                  _connectionError!,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(color: Colors.redAccent, fontSize: 15),
+                ),
+              ),
+            )
+          : _driverLocation == null
           ? const Center(
               child: Column(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
                   CircularProgressIndicator(),
                   SizedBox(height: 16),
-                  Text("�ang k?t n?i d?nh v? t�i x?..."),
+                  Text('Đang kết nối định vị tài xế...'),
                 ],
               ),
             )
@@ -113,29 +139,22 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen> {
                 initialZoom: 15.0,
               ),
               children: [
-                // B?n d? Mapbox
                 TileLayer(
-                  urlTemplate:
-                      'https://api.mapbox.com/styles/v1/mapbox/streets-v11/tiles/256/{z}/{x}/{y}@2x?access_token=$_mapboxToken',
+                  urlTemplate: ApiConfig.mapTileUrl(mapboxStyle: 'streets-v12'),
                   userAgentPackageName: 'com.smartship.customer',
                 ),
-
-                // V? 1 du?ng th?ng tu?ng trung t? xe m�y t?i nh� kh�ch
                 PolylineLayer(
                   polylines: [
                     Polyline(
                       points: [_driverLocation!, deliveryPoint],
-                      color: Colors.blueAccent.withOpacity(0.5),
+                      color: Colors.blueAccent.withValues(alpha: 0.6),
                       strokeWidth: 4.0,
                       pattern: StrokePattern.dashed(segments: [10.0, 10.0]),
                     ),
                   ],
                 ),
-
-                // Marker: Xe m�y & �i?m giao
                 MarkerLayer(
                   markers: [
-                    // �i?m giao h�ng (Nh� kh�ch)
                     Marker(
                       point: deliveryPoint,
                       width: 50,
@@ -146,13 +165,12 @@ class _LiveTrackingScreenState extends State<LiveTrackingScreen> {
                         size: 40,
                       ),
                     ),
-                    // T�i x? (Di chuy?n li�n t?c)
                     Marker(
                       point: _driverLocation!,
                       width: 60,
                       height: 60,
                       child: Container(
-                        decoration: BoxDecoration(
+                        decoration: const BoxDecoration(
                           color: Colors.white,
                           shape: BoxShape.circle,
                           boxShadow: [

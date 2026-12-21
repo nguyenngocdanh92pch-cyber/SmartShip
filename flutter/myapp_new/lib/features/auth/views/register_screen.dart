@@ -1,9 +1,8 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
-import '../../../../core/utils/api_config.dart';
 import 'package:image_picker/image_picker.dart';
 import 'dart:io';
+import '../../../core/services/auth_http_client.dart';
 
 class RegisterScreen extends StatefulWidget {
   const RegisterScreen({super.key});
@@ -17,7 +16,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
   bool _isLoading = false;
   bool _obscurePassword = true;
 
-  final String apiGatewayUrl = ApiConfig.baseUrl;
+  static final RegExp _vnPhoneRegex = RegExp(r'^0[35789][0-9]{8}$');
 
   final TextEditingController _nameController = TextEditingController();
   final TextEditingController _phoneController = TextEditingController();
@@ -126,28 +125,6 @@ class _RegisterScreenState extends State<RegisterScreen> {
     );
   }
 
-  Future<String?> _uploadImage(File file) async {
-    try {
-      var request = http.MultipartRequest(
-        'POST',
-        Uri.parse('$apiGatewayUrl/shipments/upload-image'),
-      );
-      request.files.add(await http.MultipartFile.fromPath('file', file.path));
-      var streamedResponse = await request.send();
-      var response = await http.Response.fromStream(streamedResponse);
-      if (response.statusCode == 200 || response.statusCode == 201) {
-        final data = jsonDecode(response.body);
-        return data['url'] ?? data['data'];
-      } else {
-        debugPrint("Lỗi upload ảnh từ backend: ${response.body}");
-        return null;
-      }
-    } catch (e) {
-      debugPrint("Lỗi kết nối upload ảnh: $e");
-      return null;
-    }
-  }
-
   void _showSnackBar(String message) {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
@@ -160,10 +137,26 @@ class _RegisterScreenState extends State<RegisterScreen> {
   }
 
   Future<void> _handleRegister() async {
-    if (_nameController.text.trim().isEmpty ||
-        _phoneController.text.trim().isEmpty ||
-        _passwordController.text.isEmpty) {
+    final fullName = _nameController.text.trim();
+    final phone = _phoneController.text.trim();
+    final password = _passwordController.text;
+
+    if (fullName.isEmpty || phone.isEmpty || password.isEmpty) {
       _showSnackBar("Vui lòng điền đầy đủ thông tin bắt buộc!");
+      return;
+    }
+    if (fullName.length < 2 || fullName.length > 100) {
+      _showSnackBar("Họ và tên phải từ 2 đến 100 ký tự!");
+      return;
+    }
+    if (!_vnPhoneRegex.hasMatch(phone)) {
+      _showSnackBar(
+        "Số điện thoại phải gồm 10 chữ số, bắt đầu bằng 03, 05, 07, 08 hoặc 09!",
+      );
+      return;
+    }
+    if (password.length < 8 || password.length > 64) {
+      _showSnackBar("Mật khẩu phải có độ dài từ 8 đến 64 ký tự!");
       return;
     }
 
@@ -173,51 +166,48 @@ class _RegisterScreenState extends State<RegisterScreen> {
         _showSnackBar("Vui lòng điền đầy đủ thông tin phương tiện!");
         return;
       }
-      if (_cccdImage == null || _licenseImage == null) {
-        _showSnackBar("Vui lòng bổ sung đủ ảnh CCCD và Bằng lái xe!");
-        return;
-      }
     }
 
     setState(() => _isLoading = true);
 
-    Map<String, dynamic> requestBody = {
-      'fullName': _nameController.text.trim(),
-      'phoneNumber': _phoneController.text.trim(),
-      'password': _passwordController.text,
+    final Map<String, dynamic> requestBody = {
+      'fullName': fullName,
+      'phoneNumber': phone,
+      'password': password,
       'role': selectedRole,
     };
 
     try {
       if (selectedRole == 'DRIVER') {
-        _showSnackBar("Đang tải ảnh xác thực lên hệ thống...");
-        String? cccdUrl = await _uploadImage(_cccdImage!);
-        String? licenseUrl = await _uploadImage(_licenseImage!);
-        if (cccdUrl == null || licenseUrl == null) {
-          throw Exception("Tải ảnh xác thực thất bại. Vui lòng thử lại!");
-        }
-        Map<String, String> vehicleData = {
-          "make": _makeController.text.trim(),
-          "plate": _plateController.text.trim(),
+        final Map<String, String> vehicleData = {
+          'make': _makeController.text.trim(),
+          'plate': _plateController.text.trim(),
         };
         requestBody['vehicleInfo'] = jsonEncode(vehicleData);
-        requestBody['cccdUrl'] = cccdUrl;
-        requestBody['licenseUrl'] = licenseUrl;
       }
 
-      final response = await http.post(
-        Uri.parse('$apiGatewayUrl/auth/register'),
-        headers: {'Content-Type': 'application/json'},
-        body: jsonEncode(requestBody),
+      final response = await AuthHttpClient.instance.post(
+        '/auth/register',
+        authenticated: false,
+        body: requestBody,
       );
 
       if (!mounted) return;
 
       if (response.statusCode == 200 || response.statusCode == 201) {
-        _showSnackBar("Đăng ký thành công! Vui lòng đợi Admin phê duyệt.");
+        final data = jsonDecode(utf8.decode(response.bodyBytes));
+        final accountStatus = data['accountStatus']?.toString().toUpperCase();
+        final successMsg = accountStatus == 'PENDING'
+            ? "Đăng ký tài xế thành công! Vui lòng đợi Admin phê duyệt tài khoản."
+            : "Đăng ký thành công! Bạn có thể đăng nhập ngay bây giờ.";
+        _showSnackBar(successMsg);
         Navigator.pop(context);
       } else {
-        _showSnackBar("Lỗi (${response.statusCode}): ${response.body}");
+        final err = AuthHttpClient.extractErrorMessage(
+          response,
+          fallback: "Đăng ký thất bại (${response.statusCode})",
+        );
+        _showSnackBar(err);
       }
     } catch (e) {
       _showSnackBar("Lỗi hệ thống: $e");

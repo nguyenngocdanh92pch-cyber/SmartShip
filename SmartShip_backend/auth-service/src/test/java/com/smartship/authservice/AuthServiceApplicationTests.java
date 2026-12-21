@@ -7,6 +7,7 @@ import com.smartship.authservice.entity.User;
 import com.smartship.authservice.exception.GlobalExceptionHandler;
 import com.smartship.authservice.repository.UserRepository;
 import com.smartship.authservice.service.AuthService;
+import com.smartship.authservice.service.FirebaseTokenService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -26,13 +27,15 @@ class AuthServiceApplicationTests {
 
     @Mock private AuthService authService;
     @Mock private UserRepository userRepository;
+    @Mock private FirebaseTokenService firebaseTokenService;
 
     private MockMvc mockMvc;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     @BeforeEach
     void setUp() {
-        mockMvc = MockMvcBuilders.standaloneSetup(new AuthController(authService, userRepository))
+        mockMvc = MockMvcBuilders.standaloneSetup(
+                        new AuthController(authService, userRepository, firebaseTokenService))
                 .setControllerAdvice(new GlobalExceptionHandler())
                 .build();
     }

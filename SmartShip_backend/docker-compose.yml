@@ -134,6 +134,9 @@ services:
       ADMIN_PHONE: ${ADMIN_PHONE:-0900000000}
       ADMIN_INITIAL_PASSWORD: ${ADMIN_INITIAL_PASSWORD:-Admin@123456}
       ADMIN_FULL_NAME: ${ADMIN_FULL_NAME:-SmartShip System Admin}
+      FIREBASE_CREDENTIALS_PATH: /run/secrets/firebase-config.json
+    volumes:
+      - ./secrets:/run/secrets:ro
     depends_on:
       postgres-core:
         condition: service_healthy

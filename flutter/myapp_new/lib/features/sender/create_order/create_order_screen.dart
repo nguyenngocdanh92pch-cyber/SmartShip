@@ -6,11 +6,10 @@ import 'package:image_picker/image_picker.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 
 import 'package:myapp_new/features/sender/tracking/views/tracking_screen.dart';
-// ignore: unused_import
-import '../../../../core/theme/app_colors.dart';
-import '../../../../core/utils/session_manager.dart';
-import '../../../../core/utils/api_config.dart';
+import '../../../../core/services/api_service.dart';
+import '../../../../core/services/auth_http_client.dart';
 import '../../../../core/utils/formatters.dart';
+import '../../../../core/utils/vnpay_helper.dart';
 import 'address_search_screen.dart';
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -41,26 +40,26 @@ class _CreateOrderScreenState extends State<CreateOrderScreen>
   final TextEditingController _packageDescController = TextEditingController();
   final TextEditingController _packageValueController = TextEditingController();
 
-  // ── Vehicle ──────────────────────────────────────────────────────────────────
-  String _selectedVehicle = "xe_may";
+  // ── Vehicle (matches backend VehicleType enum) ───────────────────────────────
+  String _selectedVehicle = 'MOTORBIKE';
   final List<Map<String, dynamic>> _vehicles = [
     {
-      "id": "xe_may",
-      "name": "Xe máy",
-      "icon": Icons.motorcycle,
-      "desc": "< 30kg",
+      'id': 'MOTORBIKE',
+      'name': 'Xe máy',
+      'icon': Icons.motorcycle,
+      'desc': '< 30kg',
     },
     {
-      "id": "xe_ban_tai",
-      "name": "Bán tải",
-      "icon": Icons.local_shipping,
-      "desc": "< 500kg",
+      'id': 'VAN',
+      'name': 'Bán tải',
+      'icon': Icons.local_shipping,
+      'desc': '< 500kg',
     },
     {
-      "id": "xe_tai",
-      "name": "Xe tải",
-      "icon": Icons.fire_truck,
-      "desc": "> 500kg",
+      'id': 'TRUCK',
+      'name': 'Xe tải',
+      'icon': Icons.fire_truck,
+      'desc': '> 500kg',
     },
   ];
 
@@ -74,8 +73,6 @@ class _CreateOrderScreenState extends State<CreateOrderScreen>
   // ── Image ────────────────────────────────────────────────────────────────────
   File? _selectedImage;
   bool _isLoading = false;
-
-  final String apiGatewayUrl = ApiConfig.baseUrl;
 
   // ── Step animation ───────────────────────────────────────────────────────────
   late AnimationController _animController;
@@ -162,21 +159,33 @@ class _CreateOrderScreenState extends State<CreateOrderScreen>
     });
 
     try {
-      // Đã sửa tên tham số tọa độ cho chuẩn với Backend (origin... và dest...)
-      final String estimateUrl =
-          "$apiGatewayUrl/routing/estimate?originLng=$pickupLng&originLat=$pickupLat&destLng=$deliveryLng&destLat=$deliveryLat&vehicleType=${_selectedVehicle.toUpperCase()}";
-
-      final response = await http.get(Uri.parse(estimateUrl));
+      final response = await AuthHttpClient.instance.get(
+        '/routing/estimate',
+        queryParameters: {
+          'originLng': pickupLng.toString(),
+          'originLat': pickupLat.toString(),
+          'destLng': deliveryLng.toString(),
+          'destLat': deliveryLat.toString(),
+          'vehicleType': _selectedVehicle.toUpperCase(),
+        },
+      );
 
       if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-        setState(() {
-          // Gán giá trị cước phí thực tế Backend trả về
-          _baseShippingFee = (data['cost'] ?? data).toDouble();
-        });
+        final data = jsonDecode(utf8.decode(response.bodyBytes));
+        if (mounted) {
+          setState(() {
+            _baseShippingFee = ((data['cost'] ?? data) as num).toDouble();
+          });
+        }
       } else {
         debugPrint("Lỗi tính phí từ Server: ${response.body}");
-        _showSnackBar("Không thể tính cước phí đoạn đường này!", Colors.orange);
+        _showSnackBar(
+          AuthHttpClient.extractErrorMessage(
+            response,
+            fallback: "Không thể tính cước phí đoạn đường này!",
+          ),
+          Colors.orange,
+        );
       }
     } catch (e) {
       debugPrint("Lỗi gọi API tính phí: $e");
@@ -210,7 +219,6 @@ class _CreateOrderScreenState extends State<CreateOrderScreen>
 
   // ── Voucher Modal ─────────────────────────────────────────────────────────────
   Future<void> _showVoucherSelectionModal() async {
-    String? token = await SessionManager.getToken();
     if (!mounted) return;
 
     showModalBottomSheet(
@@ -275,11 +283,8 @@ class _CreateOrderScreenState extends State<CreateOrderScreen>
             // List
             Expanded(
               child: FutureBuilder<http.Response>(
-                future: http.get(
-                  Uri.parse("$apiGatewayUrl/shipments/vouchers/available"),
-                  headers: token != null
-                      ? {'Authorization': 'Bearer $token'}
-                      : {},
+                future: AuthHttpClient.instance.get(
+                  '/shipments/vouchers/available',
                 ),
                 builder: (context, snapshot) {
                   if (snapshot.connectionState == ConnectionState.waiting) {
@@ -487,45 +492,42 @@ class _CreateOrderScreenState extends State<CreateOrderScreen>
   }
 
   // ── VNPay ─────────────────────────────────────────────────────────────────────
-  Future<void> _processVNPayPayment(int shipmentId, int amount) async {
+  Future<void> _processVNPayPayment(int shipmentId) async {
     try {
-      final String paymentApiUrl =
-          "$apiGatewayUrl/shipments/payments/create-url?shipmentId=$shipmentId&amount=$amount";
-      final response = await http.get(Uri.parse(paymentApiUrl));
+      final vnpayUrl = await ApiService.createVnPayPaymentUrl(shipmentId);
+      if (vnpayUrl != null && vnpayUrl.startsWith('http')) {
+        if (!mounted) return;
+        final paymentResult = await Navigator.push<bool>(
+          context,
+          MaterialPageRoute(
+            builder: (_) => VNPayWebViewScreen(
+              initialUrl: vnpayUrl,
+              shipmentId: shipmentId,
+            ),
+          ),
+        );
 
-      if (response.statusCode == 200) {
-        String vnpayUrl = response.body.replaceAll('"', '').trim();
-
-        if (mounted) {
-          final paymentResult = await Navigator.push(
-            context,
-            MaterialPageRoute(
-              builder: (_) => VNPayWebViewScreen(initialUrl: vnpayUrl),
+        if (paymentResult == true && mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text("Thanh toán VNPay thành công!"),
+              backgroundColor: Colors.green,
             ),
           );
-
-          if (paymentResult == true && mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(
-                content: Text("Thanh toán VNPay thành công!"),
-                backgroundColor: Colors.green,
-              ),
-            );
-            Navigator.pushReplacement(
-              context,
-              MaterialPageRoute(builder: (_) => const TrackingScreen()),
-            );
-          } else if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(
-                content: Text("Đã hủy thanh toán hoặc giao dịch thất bại."),
-                backgroundColor: Colors.orange,
-              ),
-            );
-          }
+          Navigator.pushReplacement(
+            context,
+            MaterialPageRoute(builder: (_) => const TrackingScreen()),
+          );
+        } else if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text("Đã hủy thanh toán hoặc giao dịch thất bại."),
+              backgroundColor: Colors.orange,
+            ),
+          );
         }
       } else {
-        _showSnackBar("Lỗi: Backend không trả link thanh toán", Colors.red);
+        _showSnackBar("Lỗi: Backend không trả link thanh toán hợp lệ", Colors.red);
       }
     } catch (e) {
       _showSnackBar("Lỗi kết nối VNPay: $e", Colors.red);
@@ -560,72 +562,60 @@ class _CreateOrderScreenState extends State<CreateOrderScreen>
     setState(() => _isLoading = true);
 
     try {
-      String? token = await SessionManager.getToken();
-      int? senderId = await SessionManager.getUserId();
-
-      // 🌟 1. NỐI VOUCHER VÀO URL ĐỂ BACKEND DỄ HỨNG (BẰNG @RequestParam)
-      String createUrl = '$apiGatewayUrl/shipments/';
-
-      var request = http.MultipartRequest('POST', Uri.parse(createUrl));
-
-      if (token != null) request.headers['Authorization'] = 'Bearer $token';
-      if (senderId != null) request.headers['X-User-Id'] = senderId.toString();
-
-      request.fields['pickupAddress'] = pickupAddress!;
-      request.fields['pickupLatitude'] = pickupLat.toString();
-      request.fields['pickupLongitude'] = pickupLng.toString();
-      request.fields['deliveryAddress'] = deliveryAddress!;
-      request.fields['deliveryLatitude'] = deliveryLat.toString();
-      request.fields['deliveryLongitude'] = deliveryLng.toString();
-      request.fields['packageDescription'] = _packageDescController.text.trim();
-
-      // Vẫn gửi giá nhưng Backend sẽ là người quyết định cuối cùng
-      request.fields['shippingFee'] = _finalFee.toString();
-      request.fields['vehicleType'] =
-          _selectedVehicle; // Gửi chữ thường, không dùng toUpperCase
-
-      if (_packageValueController.text.isNotEmpty) {
-        request.fields['packageValue'] = _packageValueController.text.trim();
-      }
-
-      // 🌟 2. BẢO HIỂM THÊM: GỬI KÈM DỮ LIỆU VÀO BODY LUÔN CHO CHẮC CÚ
+      final packageValueText = _packageValueController.text.trim();
+      final fields = <String, String>{
+        'pickupAddress': pickupAddress!,
+        'pickupLatitude': pickupLat.toString(),
+        'pickupLongitude': pickupLng.toString(),
+        'deliveryAddress': deliveryAddress!,
+        'deliveryLatitude': deliveryLat.toString(),
+        'deliveryLongitude': deliveryLng.toString(),
+        'packageDescription': _packageDescController.text.trim(),
+        'packageValue': packageValueText.isEmpty ? '0' : packageValueText,
+        'vehicleType': _selectedVehicle.toUpperCase(),
+      };
       if (_selectedVoucher != null) {
-        request.fields['voucherCode'] = _selectedVoucher!['code'].toString();
+        fields['voucherCode'] = _selectedVoucher!['code'].toString();
       }
 
-      request.files.add(
-        await http.MultipartFile.fromPath('images', _selectedImage!.path),
+      final imageFile = await http.MultipartFile.fromPath(
+        'images',
+        _selectedImage!.path,
       );
 
-      var streamedResponse = await request.send();
-      var response = await http.Response.fromStream(streamedResponse);
+      final response = await AuthHttpClient.instance.sendMultipart(
+        'POST',
+        '/shipments',
+        fields: fields,
+        files: [imageFile],
+      );
 
       if (mounted) {
         if (response.statusCode == 201 || response.statusCode == 200) {
-          final data = jsonDecode(response.body);
-
-          // Lấy ID đơn hàng
-          int newShipmentId = data['id'] ?? data['data']?['id'] ?? 0;
-
-          // 🌟 3. ÉP KIỂU AN TOÀN TRÁNH BỊ CRASH DO BACKEND TRẢ VỀ SỐ THẬP PHÂN
-          num rawCost =
-              data['shippingCost'] ?? data['data']?['shippingCost'] ?? 0;
-          int shippingCost = rawCost.toInt();
+          final data = jsonDecode(utf8.decode(response.bodyBytes));
+          final int newShipmentId =
+              ((data['id'] ?? data['data']?['id']) as num?)?.toInt() ?? 0;
+          final num rawCost =
+              (data['shippingCost'] ?? data['data']?['shippingCost'] ?? 0)
+                  as num;
+          final int shippingCost = rawCost.toInt();
 
           _showSnackBar(
             "Tạo đơn thành công! Đang chuyển hướng thanh toán...",
             Colors.green,
           );
 
-          // Truyền số tiền CHÍNH THỨC (đã trừ voucher) sang cho VNPay
           if (newShipmentId > 0 && shippingCost > 0) {
-            await _processVNPayPayment(newShipmentId, shippingCost);
+            await _processVNPayPayment(newShipmentId);
           } else {
-            // Trường hợp khách áp voucher giảm 100% còn 0đ thì không cần qua cổng VNPay nữa
             Navigator.pop(context, true);
           }
         } else {
-          _showSnackBar("Tạo đơn thất bại: ${response.body}", Colors.red);
+          final msg = AuthHttpClient.extractErrorMessage(
+            response,
+            fallback: "Tạo đơn thất bại (${response.statusCode})",
+          );
+          _showSnackBar(msg, Colors.red);
         }
       }
     } catch (e) {
@@ -1578,7 +1568,12 @@ class _CreateOrderScreenState extends State<CreateOrderScreen>
 // ─────────────────────────────────────────────────────────────────────────────
 class VNPayWebViewScreen extends StatefulWidget {
   final String initialUrl;
-  const VNPayWebViewScreen({super.key, required this.initialUrl});
+  final int? shipmentId;
+  const VNPayWebViewScreen({
+    super.key,
+    required this.initialUrl,
+    this.shipmentId,
+  });
 
   @override
   State<VNPayWebViewScreen> createState() => _VNPayWebViewScreenState();
@@ -1586,6 +1581,32 @@ class VNPayWebViewScreen extends StatefulWidget {
 
 class _VNPayWebViewScreenState extends State<VNPayWebViewScreen> {
   bool _isHandled = false;
+
+  Future<void> _handleReturnCallback(String currentUrl) async {
+    final status = VnPayHelper.inspectReturnUrl(currentUrl);
+    if (!status.isReturnUrl || _isHandled) return;
+    _isHandled = true;
+
+    if (!status.isSuccessCode) {
+      if (mounted) Navigator.pop(context, false);
+      return;
+    }
+
+    // Verify authoritative payment state from backend before showing success
+    bool confirmed = true;
+    if (widget.shipmentId != null) {
+      final detail = await ApiService.getShipmentDetail(widget.shipmentId!);
+      final serverStatus = detail?['status']?.toString().toUpperCase();
+      confirmed = serverStatus != null && serverStatus != 'WAITING_PAYMENT';
+    }
+
+    if (!mounted) return;
+    if (confirmed) {
+      _showSuccessPaymentDialog(context);
+    } else {
+      Navigator.pop(context, false);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1612,8 +1633,8 @@ class _VNPayWebViewScreenState extends State<VNPayWebViewScreen> {
               color: Colors.white.withOpacity(0.2),
               borderRadius: BorderRadius.circular(8),
             ),
-            child: Row(
-              children: const [
+            child: const Row(
+              children: [
                 Icon(Icons.lock_rounded, color: Colors.white, size: 12),
                 SizedBox(width: 4),
                 Text(
@@ -1627,15 +1648,14 @@ class _VNPayWebViewScreenState extends State<VNPayWebViewScreen> {
       ),
       body: InAppWebView(
         initialUrlRequest: URLRequest(url: WebUri(widget.initialUrl)),
+        onLoadStop: (controller, url) {
+          if (url != null) {
+            _handleReturnCallback(url.toString());
+          }
+        },
         onUpdateVisitedHistory: (controller, url, androidIsReload) {
           if (url != null) {
-            String currentUrl = url.toString();
-            if ((currentUrl.contains("vnp_ResponseCode=00") ||
-                    currentUrl.contains("shipments/payments/vnpay-return")) &&
-                !_isHandled) {
-              _isHandled = true;
-              _showSuccessPaymentDialog(context);
-            }
+            _handleReturnCallback(url.toString());
           }
         },
       ),

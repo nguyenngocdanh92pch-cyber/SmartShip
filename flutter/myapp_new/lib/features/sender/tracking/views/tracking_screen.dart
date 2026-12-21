@@ -1,8 +1,9 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
+import '../../../../core/services/api_service.dart';
+import '../../../../core/services/auth_http_client.dart';
 import '../../../../core/utils/session_manager.dart';
-import '../../../../core/utils/api_config.dart';
+import '../../create_order/create_order_screen.dart';
 
 import 'live_tracking_screen.dart';
 import '../../../../shared_widgets/chat_detail_screen.dart';
@@ -96,7 +97,6 @@ class _TrackingScreenState extends State<TrackingScreen>
     with SingleTickerProviderStateMixin {
   bool _isLoading = true;
   List<OrderTrackingModel> _allOrders = [];
-  final String apiGatewayUrl = ApiConfig.baseUrl;
   String? _currentUserId;
   String? _currentUserName;
 
@@ -110,12 +110,11 @@ class _TrackingScreenState extends State<TrackingScreen>
     _fetchOrders();
   }
 
-  // ── Fetch ───────────────────────────────────────────────────────────────────
   Future<void> _fetchOrders() async {
     if (!mounted) return;
     setState(() => _isLoading = true);
     try {
-      int? userId = await SessionManager.getUserId();
+      final int? userId = await SessionManager.getUserId();
       if (userId == null) {
         _showSnackBar(
           "Không tìm thấy thông tin người dùng. Vui lòng đăng nhập lại!",
@@ -124,27 +123,30 @@ class _TrackingScreenState extends State<TrackingScreen>
       }
       _currentUserId = userId.toString();
       _currentUserName = await SessionManager.getFullName();
-      String? token = await SessionManager.getToken();
 
-      final response = await http.get(
-        Uri.parse("$apiGatewayUrl/shipments/sender/$userId"),
-        headers: {
-          'Authorization': 'Bearer $token',
-          'Content-Type': 'application/json',
-        },
-      );
+      if (widget.orderId != null) {
+        final detail = await ApiService.getShipmentDetail(widget.orderId!);
+        if (!mounted) return;
+        setState(() {
+          _allOrders = detail != null
+              ? [OrderTrackingModel.fromJson(detail)]
+              : [];
+        });
+        return;
+      }
 
+      final response = await AuthHttpClient.instance.get('/shipments/history');
+
+      if (!mounted) return;
       if (response.statusCode == 200) {
         final dynamic decodedData = jsonDecode(utf8.decode(response.bodyBytes));
         List<dynamic> rawList = [];
         if (decodedData is List) {
           rawList = decodedData;
         } else if (decodedData is Map<String, dynamic>) {
-          if (decodedData.containsKey('content') &&
-              decodedData['content'] is List) {
+          if (decodedData['content'] is List) {
             rawList = decodedData['content'];
-          } else if (decodedData.containsKey('data') &&
-              decodedData['data'] is List) {
+          } else if (decodedData['data'] is List) {
             rawList = decodedData['data'];
           }
         }
@@ -153,13 +155,14 @@ class _TrackingScreenState extends State<TrackingScreen>
             .toList();
         fetchedOrders.sort((a, b) => b.id.compareTo(a.id));
         setState(() {
-          _allOrders = widget.orderId != null
-              ? fetchedOrders.where((o) => o.id == widget.orderId).toList()
-              : fetchedOrders;
+          _allOrders = fetchedOrders;
         });
       } else {
         _showSnackBar(
-          "Không thể tải danh sách đơn hàng. Mã lỗi: ${response.statusCode}",
+          AuthHttpClient.extractErrorMessage(
+            response,
+            fallback: "Không thể tải danh sách đơn hàng (${response.statusCode})",
+          ),
         );
       }
     } catch (e) {
@@ -316,20 +319,92 @@ class _TrackingScreenState extends State<TrackingScreen>
       builder: (c) => const Center(child: CircularProgressIndicator()),
     );
     try {
-      final response = await http.post(
-        Uri.parse("$apiGatewayUrl/shipments/$orderId/rate?rating=$rating"),
-        headers: {'X-User-Id': _currentUserId ?? ""},
+      final response = await AuthHttpClient.instance.post(
+        '/shipments/$orderId/rate',
+        queryParameters: {'rating': '$rating'},
       );
       if (mounted) Navigator.pop(context);
       if (response.statusCode == 200) {
         _showSnackBar("Cảm ơn bạn đã đánh giá!", color: Colors.green);
         _fetchOrders();
       } else {
-        throw Exception("Lỗi đánh giá");
+        _showSnackBar(
+          AuthHttpClient.extractErrorMessage(
+            response,
+            fallback: "Lỗi khi gửi đánh giá",
+          ),
+        );
       }
     } catch (e) {
       if (mounted) Navigator.pop(context);
       _showSnackBar("Lỗi khi gửi đánh giá");
+    }
+  }
+
+  Future<void> _cancelOrder(OrderTrackingModel order) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Hủy đơn hàng'),
+        content: Text('Bạn có chắc muốn hủy đơn hàng #${order.id}?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Không'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.redAccent),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text(
+              'Hủy đơn',
+              style: TextStyle(color: Colors.white),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+
+    try {
+      final response = await ApiService.cancelShipment(order.id);
+      if (!mounted) return;
+      if (response.statusCode == 200) {
+        _showSnackBar('Đã hủy đơn hàng #${order.id}', color: Colors.green);
+        _fetchOrders();
+      } else {
+        _showSnackBar(
+          AuthHttpClient.extractErrorMessage(
+            response,
+            fallback: 'Không thể hủy đơn hàng này',
+          ),
+        );
+      }
+    } catch (e) {
+      _showSnackBar('Lỗi khi hủy đơn hàng: $e');
+    }
+  }
+
+  Future<void> _retryVnPayPayment(OrderTrackingModel order) async {
+    try {
+      final url = await ApiService.createVnPayPaymentUrl(order.id);
+      if (!mounted) return;
+      if (url == null || !url.startsWith('http')) {
+        _showSnackBar('Không thể tạo liên kết thanh toán VNPay');
+        return;
+      }
+      final paid = await Navigator.push<bool>(
+        context,
+        MaterialPageRoute(
+          builder: (_) =>
+              VNPayWebViewScreen(initialUrl: url, shipmentId: order.id),
+        ),
+      );
+      if (paid == true && mounted) {
+        _showSnackBar('Thanh toán thành công!', color: Colors.green);
+        _fetchOrders();
+      }
+    } catch (e) {
+      _showSnackBar('Lỗi thanh toán: $e');
     }
   }
 
@@ -671,12 +746,16 @@ class _TrackingScreenState extends State<TrackingScreen>
 
   // ── Order Card ──────────────────────────────────────────────────────────────
   Widget _buildOrderCard(OrderTrackingModel order) {
-    final bool isCompleted = [
-      'DELIVERED',
-      'COMPLETED',
-    ].contains(order.status.toUpperCase());
-    final bool isCancelled = order.status.toUpperCase() == 'CANCELLED';
-    final bool canRate = isCompleted && order.rating == null;
+    final String upperStatus = order.status.toUpperCase();
+    final bool isCompleted = ['DELIVERED', 'COMPLETED'].contains(upperStatus);
+    final bool canRate =
+        (isCompleted || upperStatus == 'AT_WAREHOUSE') && order.rating == null;
+    final bool canCancel = [
+      'WAITING_PAYMENT',
+      'PENDING',
+      'ACCEPTED',
+    ].contains(upperStatus);
+    final bool canRetryPay = upperStatus == 'WAITING_PAYMENT';
 
     String formattedDate = "Đang cập nhật";
     try {
@@ -865,9 +944,45 @@ class _TrackingScreenState extends State<TrackingScreen>
                         _buildDriverRow(order),
                       ],
 
+                      // ── Thanh toán & Hủy đơn ──────────────────────────────
+                      if (canRetryPay || canCancel) ...[
+                        const SizedBox(height: 12),
+                        Row(
+                          children: [
+                            if (canRetryPay)
+                              Expanded(
+                                child: ElevatedButton.icon(
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: _primaryBlue,
+                                    foregroundColor: Colors.white,
+                                  ),
+                                  icon: const Icon(Icons.payment, size: 16),
+                                  label: const Text('Thanh toán ngay'),
+                                  onPressed: () => _retryVnPayPayment(order),
+                                ),
+                              ),
+                            if (canRetryPay && canCancel)
+                              const SizedBox(width: 8),
+                            if (canCancel)
+                              Expanded(
+                                child: OutlinedButton.icon(
+                                  style: OutlinedButton.styleFrom(
+                                    foregroundColor: Colors.redAccent,
+                                    side: const BorderSide(
+                                      color: Colors.redAccent,
+                                    ),
+                                  ),
+                                  icon: const Icon(Icons.cancel_outlined, size: 16),
+                                  label: const Text('Hủy đơn'),
+                                  onPressed: () => _cancelOrder(order),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ],
+
                       // ── Rating ────────────────────────────────────────────
-                      if (isCompleted ||
-                          order.status.toUpperCase() == 'AT_WAREHOUSE') ...[
+                      if (isCompleted || upperStatus == 'AT_WAREHOUSE') ...[
                         const SizedBox(height: 12),
                         if (canRate)
                           _buildRateButton(order)
@@ -1087,6 +1202,7 @@ class _TrackingScreenState extends State<TrackingScreen>
   // ── Status Badge ────────────────────────────────────────────────────────────
   _StatusInfo _getStatusInfo(String backendStatus) {
     switch (backendStatus.toUpperCase()) {
+      case 'WAITING_PAYMENT':
       case 'UNPAID':
       case 'AWAITING_PAYMENT':
       case 'PENDING_PAYMENT':

@@ -3,6 +3,7 @@ package com.smartship.userservice.service;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.smartship.userservice.config.RabbitMQConfig;
 import com.smartship.userservice.dto.TierConfigRequest;
+import com.smartship.userservice.dto.UpdateKycRequest;
 import com.smartship.userservice.dto.UpdateProfileRequest;
 import com.smartship.userservice.dto.UserStatusChangedEvent;
 import com.smartship.userservice.entity.ProcessedEvent;
@@ -89,6 +90,74 @@ public class UserProfileService {
             existing.setVehicleInfo(request.getVehicleInfo());
         }
         return profileRepository.save(existing);
+    }
+
+    @Transactional
+    public UserProfile updateMyKyc(Long userId, UpdateKycRequest request) {
+        UserProfile existing = profileRepository.findById(userId)
+                .orElseThrow(() -> new BusinessException(HttpStatus.NOT_FOUND, "Không tìm thấy hồ sơ người dùng"));
+
+        if (!"DRIVER".equalsIgnoreCase(existing.getRole())) {
+            throw new BusinessException(HttpStatus.FORBIDDEN, "Chỉ tài khoản tài xế mới được cập nhật hồ sơ KYC");
+        }
+
+        boolean hasUpdate = false;
+        if (request.getIdCardImageUrl() != null && !request.getIdCardImageUrl().isBlank()) {
+            existing.setIdCardImageUrl(request.getIdCardImageUrl().trim());
+            hasUpdate = true;
+        }
+        if (request.getIdCardBackUrl() != null && !request.getIdCardBackUrl().isBlank()) {
+            existing.setIdCardBackUrl(request.getIdCardBackUrl().trim());
+            hasUpdate = true;
+        }
+        if (request.getDriverLicenseUrl() != null && !request.getDriverLicenseUrl().isBlank()) {
+            existing.setDriverLicenseUrl(request.getDriverLicenseUrl().trim());
+            hasUpdate = true;
+        }
+        if (request.getVehicleRegUrl() != null && !request.getVehicleRegUrl().isBlank()) {
+            existing.setVehicleRegUrl(request.getVehicleRegUrl().trim());
+            hasUpdate = true;
+        }
+        if (request.getVehicleInfo() != null && !request.getVehicleInfo().isBlank()) {
+            validateJson(request.getVehicleInfo());
+            existing.setVehicleInfo(request.getVehicleInfo());
+            hasUpdate = true;
+        }
+
+        if (!hasUpdate) {
+            throw new BusinessException(HttpStatus.BAD_REQUEST, "Cần cung cấp ít nhất một thông tin giấy tờ hoặc phương tiện");
+        }
+
+        boolean resubmittedFromRejected = "REJECTED".equalsIgnoreCase(existing.getStatus());
+        if (resubmittedFromRejected) {
+            existing.setStatus("PENDING");
+        }
+
+        UserProfile saved = profileRepository.save(existing);
+        if (resubmittedFromRejected) {
+            UserStatusChangedEvent event = new UserStatusChangedEvent(userId, "PENDING");
+            runAfterCommit(() -> {
+                rabbitTemplate.convertAndSend(
+                        RabbitMQConfig.EVENTS_EXCHANGE,
+                        RabbitMQConfig.RK_USER_STATUS_CHANGED,
+                        event);
+                log.info("Driver KYC resubmitted; published user.status.changed userId={} status=PENDING", userId);
+            });
+        }
+        return saved;
+    }
+
+    @Transactional
+    public void rejectDriver(Long userId, String reason) {
+        UserProfile profile = profileRepository.findById(userId)
+                .orElseThrow(() -> new BusinessException(HttpStatus.NOT_FOUND, "Không tìm thấy hồ sơ tài xế"));
+        if ("ADMIN".equalsIgnoreCase(profile.getRole())) {
+            throw new BusinessException(HttpStatus.FORBIDDEN, "Không thể từ chối tài khoản quản trị viên");
+        }
+        if (reason != null && !reason.isBlank()) {
+            log.info("Admin rejecting driver userId={} reasonLength={}", userId, reason.trim().length());
+        }
+        updateDriverStatus(userId, "REJECTED");
     }
 
     @Transactional

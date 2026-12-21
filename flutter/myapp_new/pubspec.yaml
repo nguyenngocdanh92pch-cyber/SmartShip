@@ -46,6 +46,7 @@ dependencies:
 
   # --- NHÓM FIREBASE (Đã lấy bản mới nhất và tương thích) ---
   firebase_core: ^4.9.0
+  firebase_auth: # Cố tình để trống để Flutter tự tìm bản tương thích
   cloud_firestore: ^6.3.0
   firebase_messaging: # Cố tình để trống để Flutter tự tìm bản tương thích
   flutter_local_notifications: ^18.0.1

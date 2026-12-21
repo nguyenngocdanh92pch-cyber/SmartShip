@@ -1,138 +1,227 @@
 import 'dart:convert';
 import 'dart:io';
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import '../../features/driver/profile/models/user_profile.dart';
-import '../utils/api_config.dart';
-import '../../core/utils/session_manager.dart';
+import '../utils/session_manager.dart';
+import 'auth_http_client.dart';
+import 'firebase_auth_bridge.dart';
 
 class ApiService {
-  // Thay đổi port này bằng port cấu hình của API Gateway (ví dụ 8080)
-  static const String gatewayUrl = '${ApiConfig.baseUrl}/users';
+  static AuthHttpClient get _client => AuthHttpClient.instance;
 
-  // Lấy thông tin user
-  static Future<UserProfile?> getProfile(int userId) async {
+  /// Calls `POST /auth/logout` with current Bearer token and refreshToken,
+  /// then clears local session.
+  static Future<void> logout() async {
     try {
-      final response = await http.get(
-        Uri.parse('$gatewayUrl/me?userId=$userId'),
-      );
-      if (response.statusCode == 200) {
-        return UserProfile.fromJson(jsonDecode(response.body));
+      final token = await SessionManager.getToken();
+      final refreshToken = await SessionManager.getRefreshToken();
+      if (token != null && token.isNotEmpty) {
+        await _client.post(
+          '/auth/logout',
+          body: refreshToken != null ? {'refreshToken': refreshToken} : {},
+        );
       }
     } catch (e) {
-      print("Error fetching profile: $e");
+      debugPrint('Logout API warning: $e');
+    } finally {
+      await FirebaseAuthBridge.signOut();
+      await SessionManager.logout();
+    }
+  }
+
+  /// `POST /auth/firebase-token` — exchanges SmartShip JWT for a Firebase
+  /// Custom Token (`uid = userId`) used to authenticate Firestore Chat.
+  static Future<String?> fetchFirebaseCustomToken() async {
+    try {
+      final response = await _client.post('/auth/firebase-token');
+      if (response.statusCode == 200) {
+        final decoded = jsonDecode(utf8.decode(response.bodyBytes));
+        if (decoded is Map<String, dynamic> && decoded['customToken'] != null) {
+          return decoded['customToken'].toString();
+        }
+      }
+    } catch (e) {
+      debugPrint('Error fetching Firebase custom token: $e');
     }
     return null;
   }
 
-  // Upload ảnh lên Google Cloud thông qua API 1
+  /// `GET /users/me` — identifies user from JWT principal (no query userId).
+  static Future<UserProfile?> getProfile([int? ignoredUserId]) async {
+    try {
+      final response = await _client.get('/users/me');
+      if (response.statusCode == 200) {
+        return UserProfile.fromJson(
+          jsonDecode(utf8.decode(response.bodyBytes)),
+        );
+      }
+    } catch (e) {
+      debugPrint('Error fetching profile: $e');
+    }
+    return null;
+  }
+
+  /// `POST /users/upload-image` — returns extracted `url` field from JSON `{"url":"https://..."}`.
   static Future<String?> uploadImage(File file) async {
     try {
-      var request = http.MultipartRequest(
-        'POST',
-        Uri.parse('$gatewayUrl/upload-image'),
+      final multipartFile = await http.MultipartFile.fromPath(
+        'file',
+        file.path,
       );
-      request.files.add(await http.MultipartFile.fromPath('file', file.path));
-
-      var response = await request.send();
-      if (response.statusCode == 200) {
-        final responseData = await response.stream.bytesToString();
-        return responseData; // Đây là Public URL trả về từ GcsService
+      final response = await _client.sendMultipart(
+        'POST',
+        '/users/upload-image',
+        files: [multipartFile],
+      );
+      if (response.statusCode == 200 || response.statusCode == 201) {
+        final decoded = jsonDecode(utf8.decode(response.bodyBytes));
+        if (decoded is Map<String, dynamic> && decoded['url'] != null) {
+          return decoded['url'].toString();
+        }
       }
     } catch (e) {
-      print("Error uploading image: $e");
+      debugPrint('Error uploading image: $e');
     }
     return null;
   }
 
-  // Cập nhật hồ sơ (API 2)
+  /// `PUT /users/me` — sends only fields accepted by backend `UpdateProfileRequest`.
   static Future<bool> updateProfile(UserProfile profile) async {
     try {
-      final response = await http.put(
-        Uri.parse('$gatewayUrl/me'),
-        headers: {"Content-Type": "application/json"},
-        body: jsonEncode(profile.toJson()),
+      final response = await _client.put(
+        '/users/me',
+        body: profile.toUpdateRequestJson(),
       );
       return response.statusCode == 200;
     } catch (e) {
-      print("Error updating profile: $e");
+      debugPrint('Error updating profile: $e');
       return false;
     }
   }
 
-  // =========================================================
-  // 1. Hàm lấy số lượng chấm đỏ (Đã thêm Token)
-  // =========================================================
-  static Future<int> getUnreadNotificationCount(int userId) async {
+  /// `PUT /users/me/kyc` — submits driver KYC document URLs & vehicleInfo.
+  static Future<UserProfile?> updateDriverKyc({
+    String? idCardImageUrl,
+    String? idCardBackUrl,
+    String? driverLicenseUrl,
+    String? vehicleRegUrl,
+    String? vehicleInfo,
+  }) async {
     try {
-      String? token = await SessionManager.getToken(); // Lấy chìa khóa
+      final payload = <String, dynamic>{};
+      if (idCardImageUrl != null && idCardImageUrl.isNotEmpty) {
+        payload['idCardImageUrl'] = idCardImageUrl;
+      }
+      if (idCardBackUrl != null && idCardBackUrl.isNotEmpty) {
+        payload['idCardBackUrl'] = idCardBackUrl;
+      }
+      if (driverLicenseUrl != null && driverLicenseUrl.isNotEmpty) {
+        payload['driverLicenseUrl'] = driverLicenseUrl;
+      }
+      if (vehicleRegUrl != null && vehicleRegUrl.isNotEmpty) {
+        payload['vehicleRegUrl'] = vehicleRegUrl;
+      }
+      if (vehicleInfo != null && vehicleInfo.isNotEmpty) {
+        payload['vehicleInfo'] = vehicleInfo;
+      }
+      if (payload.isEmpty) return null;
 
-      // 🟢 THÊM LOG ĐỂ KIỂM TRA
-      print("🔔 [TEST API CHUÔNG] Đang gọi API lấy số chấm đỏ cho User: $userId");
-      print("🔔 [TEST API CHUÔNG] Token hiện tại: ${token != null ? 'Đã có token' : 'NULL'}");
-
-      final response = await http.get(
-        Uri.parse('${ApiConfig.baseUrl}/api/notifications/unread-count/$userId'),
-        headers: token != null ? {'Authorization': 'Bearer $token'} : {},
-      );
-
-      // 🟢 IN RA KẾT QUẢ TỪ BACKEND
-      print("🔔 [TEST API CHUÔNG] Mã trạng thái (Status Code): ${response.statusCode}");
-      print("🔔 [TEST API CHUÔNG] Dữ liệu Backend trả về: ${response.body}");
-      
+      final response = await _client.put('/users/me/kyc', body: payload);
       if (response.statusCode == 200) {
-        return int.tryParse(response.body) ?? 0;
+        return UserProfile.fromJson(
+          jsonDecode(utf8.decode(response.bodyBytes)),
+        );
       }
     } catch (e) {
-      print("Lỗi đếm thông báo: $e");
+      debugPrint('Error updating driver KYC: $e');
+    }
+    return null;
+  }
+
+  /// `GET /api/notifications/unread-count` -> `{"unreadCount": N}`
+  static Future<int> getUnreadNotificationCount([int? ignoredUserId]) async {
+    try {
+      final response = await _client.get('/api/notifications/unread-count');
+      if (response.statusCode == 200) {
+        final decoded = jsonDecode(utf8.decode(response.bodyBytes));
+        if (decoded is Map<String, dynamic>) {
+          return (decoded['unreadCount'] as num?)?.toInt() ?? 0;
+        }
+        if (decoded is int) return decoded;
+      }
+    } catch (e) {
+      debugPrint('Lỗi đếm thông báo: $e');
     }
     return 0;
   }
 
-  // =========================================================
-  // 2. Hàm lấy danh sách thông báo (Đã thêm Token + Bóc vỏ JSON)
-  // =========================================================
-  static Future<List<dynamic>> getMyNotifications(int userId) async {
+  /// `GET /api/notifications/me`
+  static Future<List<dynamic>> getMyNotifications([int? ignoredUserId]) async {
     try {
-      String? token = await SessionManager.getToken();
-      final response = await http.get(
-        Uri.parse('${ApiConfig.baseUrl}/api/notifications/me/$userId'),
-        headers: {
-          if (token != null) 'Authorization': 'Bearer $token',
-          'Content-Type': 'application/json'
-        },
-      );
-      
+      final response = await _client.get('/api/notifications/me');
       if (response.statusCode == 200) {
         final decoded = jsonDecode(utf8.decode(response.bodyBytes));
-        // Thuật toán bóc vỏ JSON phòng khi Backend phân trang
         if (decoded is List) return decoded;
         if (decoded is Map<String, dynamic>) {
-          if (decoded.containsKey('content') && decoded['content'] is List) return decoded['content'];
-          if (decoded.containsKey('data') && decoded['data'] is List) return decoded['data'];
+          if (decoded['content'] is List) return decoded['content'];
+          if (decoded['data'] is List) return decoded['data'];
         }
-      } else {
-        print("Lỗi tải thông báo từ server: ${response.statusCode}");
       }
     } catch (e) {
-      print("Lỗi lấy danh sách thông báo: $e");
+      debugPrint('Lỗi lấy danh sách thông báo: $e');
     }
     return [];
   }
 
-  // =========================================================
-  // 3. Hàm đánh dấu thông báo đã đọc (Đã thêm Token)
-  // =========================================================
+  /// `PUT /api/notifications/{logId}/read`
   static Future<bool> markNotificationAsRead(int logId) async {
     try {
-      String? token = await SessionManager.getToken();
-      final response = await http.put(
-        Uri.parse('${ApiConfig.baseUrl}/api/notifications/$logId/read'),
-        headers: token != null ? {'Authorization': 'Bearer $token'} : {},
-      );
+      final response = await _client.put('/api/notifications/$logId/read');
       return response.statusCode == 200;
     } catch (e) {
-      print("Lỗi khi đánh dấu đã đọc: $e");
+      debugPrint('Lỗi khi đánh dấu đã đọc: $e');
       return false;
     }
+  }
+
+  /// `POST /shipments/payments/create-url` with JSON `{"shipmentId": id}` -> `{"paymentUrl": "..."}`
+  static Future<String?> createVnPayPaymentUrl(int shipmentId) async {
+    final response = await _client.post(
+      '/shipments/payments/create-url',
+      body: {'shipmentId': shipmentId},
+    );
+    if (response.statusCode == 200) {
+      final decoded = jsonDecode(utf8.decode(response.bodyBytes));
+      if (decoded is Map<String, dynamic> && decoded['paymentUrl'] != null) {
+        return decoded['paymentUrl'].toString();
+      }
+    }
+    return null;
+  }
+
+  /// `GET /shipments/{id}`
+  static Future<Map<String, dynamic>?> getShipmentDetail(int shipmentId) async {
+    try {
+      final response = await _client.get('/shipments/$shipmentId');
+      if (response.statusCode == 200) {
+        final decoded = jsonDecode(utf8.decode(response.bodyBytes));
+        if (decoded is Map<String, dynamic>) return decoded;
+      }
+    } catch (e) {
+      debugPrint('Lỗi lấy chi tiết đơn hàng: $e');
+    }
+    return null;
+  }
+
+  /// `PUT /shipments/cancel/{id}`
+  static Future<http.Response> cancelShipment(int shipmentId) {
+    return _client.put('/shipments/cancel/$shipmentId');
+  }
+
+  /// `GET /shipments/vouchers/validate/{code}`
+  static Future<http.Response> validateVoucher(String code) {
+    final cleanCode = Uri.encodeComponent(code.trim().toUpperCase());
+    return _client.get('/shipments/vouchers/validate/$cleanCode');
   }
 }

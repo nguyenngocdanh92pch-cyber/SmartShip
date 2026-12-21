@@ -5,6 +5,7 @@ import com.smartship.authservice.entity.User;
 import com.smartship.authservice.repository.UserRepository;
 import com.smartship.authservice.security.SmartShipPrincipal;
 import com.smartship.authservice.service.AuthService;
+import com.smartship.authservice.service.FirebaseTokenService;
 import jakarta.validation.Valid;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
@@ -23,10 +24,15 @@ public class AuthController {
 
     private final AuthService authService;
     private final UserRepository userRepository;
+    private final FirebaseTokenService firebaseTokenService;
 
-    public AuthController(AuthService authService, UserRepository userRepository) {
+    public AuthController(
+            AuthService authService,
+            UserRepository userRepository,
+            FirebaseTokenService firebaseTokenService) {
         this.authService = authService;
         this.userRepository = userRepository;
+        this.firebaseTokenService = firebaseTokenService;
     }
 
     @PostMapping("/register")
@@ -58,6 +64,17 @@ public class AuthController {
         String jti = principal != null ? principal.tokenJti() : null;
         authService.logout(jti, refreshToken);
         return ResponseEntity.ok(Map.of("message", "Đăng xuất thành công!"));
+    }
+
+    @PostMapping("/firebase-token")
+    public ResponseEntity<Map<String, Object>> createFirebaseToken(
+            @AuthenticationPrincipal SmartShipPrincipal principal) {
+        String customToken = firebaseTokenService.createCustomToken(principal.userId(), principal.role());
+        return ResponseEntity.ok(Map.of(
+                "customToken", customToken,
+                "uid", String.valueOf(principal.userId()),
+                "expiresInSeconds", 3600
+        ));
     }
 
     @PutMapping("/me/info")

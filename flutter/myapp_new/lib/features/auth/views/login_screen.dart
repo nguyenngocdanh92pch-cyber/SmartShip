@@ -1,12 +1,13 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
 
 import '../../driver/main_layout.dart';
 import '../../sender/main_layout_sender.dart';
 import 'register_screen.dart';
+import '../../../core/services/api_service.dart';
+import '../../../core/services/auth_http_client.dart';
+import '../../../core/services/firebase_auth_bridge.dart';
 import '../../../core/utils/session_manager.dart';
-import '../../../../core/utils/api_config.dart';
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
@@ -27,7 +28,7 @@ class _LoginScreenState extends State<LoginScreen>
   Animation<double>? _fadeAnim;
   Animation<Offset>? _slideAnim;
 
-  final String apiGatewayUrl = ApiConfig.baseUrl;
+  static final RegExp _vnPhoneRegex = RegExp(r'^0[35789][0-9]{8}$');
 
   @override
   void initState() {
@@ -67,37 +68,72 @@ class _LoginScreenState extends State<LoginScreen>
       _showSnackBar("Vui lòng nhập đầy đủ thông tin", isError: true);
       return;
     }
+    if (!_vnPhoneRegex.hasMatch(phone)) {
+      _showSnackBar(
+        "Số điện thoại phải gồm 10 chữ số (bắt đầu bằng 03, 05, 07, 08, 09)",
+        isError: true,
+      );
+      return;
+    }
 
     setState(() => _isLoading = true);
 
     try {
-      final response = await http.post(
-        Uri.parse('$apiGatewayUrl/auth/login'),
-        headers: {'Content-Type': 'application/json'},
-        body: jsonEncode({'phoneNumber': phone, 'password': password}),
+      final response = await AuthHttpClient.instance.post(
+        '/auth/login',
+        authenticated: false,
+        body: {'phoneNumber': phone, 'password': password},
       );
 
       if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-        final role = data['role'] ?? data['user']?['role'];
+        final data = jsonDecode(utf8.decode(response.bodyBytes));
+        final role = (data['role'] ?? data['user']?['role'] ?? '')
+            .toString()
+            .toUpperCase();
         final userId = data['id'] ?? data['user']?['id'];
         final token = data['token'] ?? data['accessToken'];
+        final refreshToken = data['refreshToken']?.toString();
         final fullName =
             data['fullName'] ?? data['user']?['fullName'] ?? 'Người dùng';
 
         if (!mounted) return;
 
-        if (userId != null && token != null) {
-          int parsedId = userId is int ? userId : int.parse(userId.toString());
-          await SessionManager.saveUserSession(parsedId, token.toString());
-          await SessionManager.saveFullName(fullName.toString());
-          await SessionManager.savePhoneNumber(
-            data['phoneNumber'] ??
-                data['phone_number'] ??
-                "Lỗi: Không có SĐT từ API",
+        if (role == 'ADMIN') {
+          if (token != null) {
+            await SessionManager.saveUserSession(
+              int.tryParse(userId.toString()) ?? 0,
+              token.toString(),
+              refreshToken: refreshToken,
+              role: role,
+            );
+            await ApiService.logout();
+          }
+          if (!mounted) return;
+          _showSnackBar(
+            "Tài khoản Quản trị viên vui lòng đăng nhập trên SmartShip Admin Web.",
+            isError: true,
           );
+          return;
         }
 
+        if (userId != null && token != null) {
+          final parsedId = userId is int
+              ? userId
+              : int.parse(userId.toString());
+          await SessionManager.saveUserSession(
+            parsedId,
+            token.toString(),
+            refreshToken: refreshToken,
+            role: role,
+          );
+          await SessionManager.saveFullName(fullName.toString());
+          await SessionManager.savePhoneNumber(
+            data['phoneNumber']?.toString() ?? phone,
+          );
+          await FirebaseAuthBridge.signInWithBackendToken();
+        }
+
+        if (!mounted) return;
         if (role == 'DRIVER') {
           Navigator.pushReplacement(
             context,
@@ -111,7 +147,11 @@ class _LoginScreenState extends State<LoginScreen>
         }
       } else {
         if (!mounted) return;
-        _showSnackBar("Sai số điện thoại hoặc mật khẩu!", isError: true);
+        final msg = AuthHttpClient.extractErrorMessage(
+          response,
+          fallback: "Sai số điện thoại hoặc mật khẩu!",
+        );
+        _showSnackBar(msg, isError: true);
       }
     } catch (e) {
       if (!mounted) return;

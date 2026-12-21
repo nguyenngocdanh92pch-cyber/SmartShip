@@ -21,3 +21,6 @@ test.txt
 *.iml
 .vscode/
 .DS_Store
+
+# Local Documentation
+docs/

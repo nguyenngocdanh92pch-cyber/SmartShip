@@ -37,7 +37,12 @@ class RbacRuleRegistryTest {
     void driverAndSenderRoutes_shouldEnforceProperRoles() {
         assertThat(registry.match(HttpMethod.POST, "/location/update").allowedRoles()).containsExactly("DRIVER");
         assertThat(registry.match(HttpMethod.POST, "/shipments/5/accept").allowedRoles()).containsExactly("DRIVER");
+        assertThat(registry.match(HttpMethod.PUT, "/users/me/kyc").allowedRoles()).containsExactly("DRIVER");
         assertThat(registry.match(HttpMethod.POST, "/shipments/").allowedRoles()).containsExactly("SENDER");
         assertThat(registry.match(HttpMethod.POST, "/shipments/payments/create-url").allowedRoles()).containsExactly("SENDER");
+        assertThat(registry.match(HttpMethod.POST, "/auth/firebase-token").allowedRoles())
+                .containsExactlyInAnyOrder("SENDER", "DRIVER", "ADMIN");
+        assertThat(registry.match(HttpMethod.PUT, "/users/admin/drivers/42/reject").allowedRoles())
+                .containsExactly("ADMIN");
     }
 }

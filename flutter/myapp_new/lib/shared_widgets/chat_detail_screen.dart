@@ -23,31 +23,83 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
   final TextEditingController _messageController = TextEditingController();
   final ScrollController _scrollController = ScrollController();
   late String chatRoomId;
+  late List<String> _canonicalParticipants;
   bool _hasText = false;
+  bool _roomReady = false;
+  String? _roomError;
+
+  static const int _maxMessageLength = 2000;
 
   @override
   void initState() {
     super.initState();
-    // Tự động tạo ID phòng chat bằng cách so sánh chuỗi
-    chatRoomId = widget.currentUserId.compareTo(widget.peerId) > 0
-        ? '${widget.currentUserId}_${widget.peerId}'
-        : '${widget.peerId}_${widget.currentUserId}';
+    // Canonical roomId: "{uidA}_{uidB}" where uidA > uidB lexicographically
+    if (widget.currentUserId.compareTo(widget.peerId) > 0) {
+      _canonicalParticipants = [widget.currentUserId, widget.peerId];
+    } else {
+      _canonicalParticipants = [widget.peerId, widget.currentUserId];
+    }
+    chatRoomId = '${_canonicalParticipants[0]}_${_canonicalParticipants[1]}';
 
-    // Theo dõi text để đổi màu nút Send (UI từ bạn)
     _messageController.addListener(() {
       setState(() {
         _hasText = _messageController.text.trim().isNotEmpty;
       });
     });
 
-    // Đánh dấu đã đọc khi vào chat
-    _markAsRead();
+    _initChatRoom();
   }
 
-  void _markAsRead() {
-    FirebaseFirestore.instance.collection('ChatRooms').doc(chatRoomId).set({
-      'readBy': {widget.currentUserId: true},
-    }, SetOptions(merge: true));
+  Map<String, String> _buildPeerNames() {
+    final names = <String, String>{};
+    final peerTrimmed = widget.peerName.trim();
+    if (peerTrimmed.isNotEmpty) {
+      names[widget.peerId] = peerTrimmed.length > 100
+          ? peerTrimmed.substring(0, 100)
+          : peerTrimmed;
+    }
+    final currentTrimmed = widget.currentUserName?.trim() ?? '';
+    if (currentTrimmed.isNotEmpty) {
+      names[widget.currentUserId] = currentTrimmed.length > 100
+          ? currentTrimmed.substring(0, 100)
+          : currentTrimmed;
+    }
+    return names;
+  }
+
+  Future<void> _initChatRoom() async {
+    final roomRef =
+        FirebaseFirestore.instance.collection('ChatRooms').doc(chatRoomId);
+    try {
+      final doc = await roomRef.get();
+      if (doc.exists) {
+        await roomRef.update({'readBy.${widget.currentUserId}': true});
+      } else {
+        final initialData = <String, dynamic>{
+          'participants': _canonicalParticipants,
+          'readBy': {widget.currentUserId: true},
+          'lastUpdated': FieldValue.serverTimestamp(),
+        };
+        final names = _buildPeerNames();
+        if (names.isNotEmpty) {
+          initialData['peerNames'] = names;
+        }
+        await roomRef.set(initialData);
+      }
+      if (mounted) {
+        setState(() {
+          _roomReady = true;
+          _roomError = null;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _roomReady = true;
+          _roomError = 'Không thể khởi tạo phòng chat: $e';
+        });
+      }
+    }
   }
 
   @override
@@ -60,41 +112,45 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
   // ==================================================================
   // 🚀 HÀM GỬI TIN NHẮN TÍCH HỢP LOGIC CỦA XUÂN VÀ BẠN
   // ==================================================================
-  void sendMessage() async {
-    if (_messageController.text.trim().isEmpty) return;
-
-    String message = _messageController.text.trim();
-    _messageController.clear();
-
-    // 🌟 GOM TÊN NHỮNG NGƯỜI ĐÃ BIẾT ĐỂ LƯU VÀO FIREBASE (Logic từ Xuân)
-    Map<String, String> namesToSave = {widget.peerId: widget.peerName};
-    if (widget.currentUserName != null) {
-      namesToSave[widget.currentUserId] = widget.currentUserName!;
+  Future<void> sendMessage() async {
+    final message = _messageController.text.trim();
+    if (message.isEmpty) return;
+    if (message.length > _maxMessageLength) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Tin nhắn tối đa 2000 ký tự.'),
+          ),
+        );
+      }
+      return;
     }
 
-    // 1. Thêm tin nhắn vào sub-collection
-    await FirebaseFirestore.instance
-        .collection('ChatRooms')
-        .doc(chatRoomId)
-        .collection('Messages')
-        .add({
-          'senderId': widget.currentUserId,
-          'receiverId': widget.peerId,
-          'content': message,
-          'timestamp': FieldValue.serverTimestamp(),
-        });
+    _messageController.clear();
 
-    // 2. Cập nhật ChatRoom tổng, lưu tên hiển thị và đánh dấu người kia chưa đọc
-    await FirebaseFirestore.instance
-        .collection('ChatRooms')
-        .doc(chatRoomId)
-        .set({
-          'participants': [widget.currentUserId, widget.peerId],
-          'peerNames': namesToSave, // 🌟 LƯU BẢNG TÊN DỮ LIỆU ĐỘNG
-          'lastMessage': message,
-          'lastUpdated': FieldValue.serverTimestamp(),
-          'readBy': {widget.currentUserId: true, widget.peerId: false},
-        }, SetOptions(merge: true));
+    final roomRef =
+        FirebaseFirestore.instance.collection('ChatRooms').doc(chatRoomId);
+    final roomPayload = <String, dynamic>{
+      'participants': _canonicalParticipants,
+      'lastMessage': message,
+      'lastUpdated': FieldValue.serverTimestamp(),
+      'readBy': {widget.currentUserId: true, widget.peerId: false},
+    };
+    final namesToSave = _buildPeerNames();
+    if (namesToSave.isNotEmpty) {
+      roomPayload['peerNames'] = namesToSave;
+    }
+
+    // 1. Tạo/cập nhật ChatRoom TRƯỚC để đáp ứng Firestore Security Rules
+    await roomRef.set(roomPayload, SetOptions(merge: true));
+
+    // 2. Sau đó mới append tin nhắn vào sub-collection Messages
+    await roomRef.collection('Messages').add({
+      'senderId': widget.currentUserId,
+      'receiverId': widget.peerId,
+      'content': message,
+      'timestamp': FieldValue.serverTimestamp(),
+    });
   }
 
   // Format giờ:phút cho từng tin nhắn
@@ -138,13 +194,28 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
           // KHU VỰC HIỂN THỊ TIN NHẮN (LIST VIEW BONG BÓNG)
           // ----------------------------------------------------
           Expanded(
-            child: StreamBuilder<QuerySnapshot>(
-              stream: FirebaseFirestore.instance
-                  .collection('ChatRooms')
-                  .doc(chatRoomId)
-                  .collection('Messages')
-                  .orderBy('timestamp', descending: true)
-                  .snapshots(),
+            child: !_roomReady
+                ? const Center(
+                    child: CircularProgressIndicator(color: Color(0xFF6C63FF)),
+                  )
+                : _roomError != null
+                    ? Center(
+                        child: Padding(
+                          padding: const EdgeInsets.all(24),
+                          child: Text(
+                            _roomError!,
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(color: Color(0xFFEF4444)),
+                          ),
+                        ),
+                      )
+                    : StreamBuilder<QuerySnapshot>(
+                        stream: FirebaseFirestore.instance
+                            .collection('ChatRooms')
+                            .doc(chatRoomId)
+                            .collection('Messages')
+                            .orderBy('timestamp', descending: true)
+                            .snapshots(),
               builder: (context, snapshot) {
                 if (snapshot.hasError) {
                   return Center(
@@ -477,6 +548,14 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
               child: TextField(
                 controller: _messageController,
                 style: const TextStyle(color: Colors.white),
+                maxLength: _maxMessageLength,
+                buildCounter: (
+                  _, {
+                  required currentLength,
+                  required isFocused,
+                  required maxLength,
+                }) =>
+                    null,
                 decoration: const InputDecoration(
                   hintText: 'Nhập tin nhắn...',
                   hintStyle: TextStyle(color: Colors.white54, fontSize: 14),

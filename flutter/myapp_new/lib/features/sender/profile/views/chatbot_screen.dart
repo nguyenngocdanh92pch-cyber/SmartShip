@@ -1,8 +1,6 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
-import '../../../../core/utils/api_config.dart';
-import '../../../../core/utils/session_manager.dart';
+import '../../../../core/services/auth_http_client.dart';
 
 // ── Design tokens ──────────────────────────────────────────────
 const _bgDeep = Color(0xFF080D1A);
@@ -36,7 +34,6 @@ class _ChatbotScreenState extends State<ChatbotScreen> {
   final FocusNode _focusNode = FocusNode();
   List<ChatMessage> _messages = [];
   bool _isLoading = false;
-  int? _userId;
 
   @override
   void initState() {
@@ -54,42 +51,37 @@ class _ChatbotScreenState extends State<ChatbotScreen> {
 
   Future<void> _loadHistory() async {
     setState(() => _isLoading = true);
-    _userId = await SessionManager.getUserId();
 
-    if (_userId != null) {
-      try {
-        final response = await http.get(
-          Uri.parse('${ApiConfig.baseUrl}/chatbot/history/$_userId'),
+    try {
+      final response = await AuthHttpClient.instance.get('/chatbot/history/me');
+      if (response.statusCode == 200) {
+        final List<dynamic> historyData = jsonDecode(
+          utf8.decode(response.bodyBytes),
         );
-        if (response.statusCode == 200) {
-          List<dynamic> historyData = jsonDecode(
-            utf8.decode(response.bodyBytes),
-          );
-          if (!mounted) return;
-          setState(() {
-            if (historyData.isEmpty) {
-              _messages.add(
-                ChatMessage(
-                  text:
-                      "Xin chào! Mình là trợ lý AI của SmartShip. Mình có thể giúp gì cho bạn về giá cước, lộ trình hay các vấn đề vận chuyển?",
-                  isUser: false,
-                ),
-              );
-            } else {
-              _messages = historyData
-                  .map(
-                    (msg) => ChatMessage(
-                      text: msg['content'],
-                      isUser: msg['role'] == 'USER',
-                    ),
-                  )
-                  .toList();
-            }
-          });
-        }
-      } catch (e) {
-        debugPrint("Lỗi tải lịch sử chat: $e");
+        if (!mounted) return;
+        setState(() {
+          if (historyData.isEmpty) {
+            _messages.add(
+              ChatMessage(
+                text:
+                    "Xin chào! Mình là trợ lý AI của SmartShip. Mình có thể giúp gì cho bạn về giá cước, lộ trình hay các vấn đề vận chuyển?",
+                isUser: false,
+              ),
+            );
+          } else {
+            _messages = historyData
+                .map(
+                  (msg) => ChatMessage(
+                    text: msg['content']?.toString() ?? '',
+                    isUser: msg['role'] == 'USER',
+                  ),
+                )
+                .toList();
+          }
+        });
       }
+    } catch (e) {
+      debugPrint("Lỗi tải lịch sử chat: $e");
     }
 
     if (!mounted) return;
@@ -101,6 +93,16 @@ class _ChatbotScreenState extends State<ChatbotScreen> {
     if (_controller.text.trim().isEmpty || _isLoading) return;
 
     final userMessage = _controller.text.trim();
+    if (userMessage.length > 1000) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Câu hỏi không được vượt quá 1000 ký tự.'),
+          backgroundColor: Colors.orange,
+        ),
+      );
+      return;
+    }
+
     setState(() {
       _messages.add(ChatMessage(text: userMessage, isUser: true));
       _isLoading = true;
@@ -109,10 +111,9 @@ class _ChatbotScreenState extends State<ChatbotScreen> {
     _scrollToBottom();
 
     try {
-      final response = await http.post(
-        Uri.parse('${ApiConfig.baseUrl}/chatbot/ask'),
-        headers: {'Content-Type': 'application/json; charset=UTF-8'},
-        body: jsonEncode({'userId': _userId ?? 0, 'message': userMessage}),
+      final response = await AuthHttpClient.instance.post(
+        '/chatbot/ask',
+        body: {'message': userMessage},
       );
 
       if (!mounted) return;
@@ -123,14 +124,11 @@ class _ChatbotScreenState extends State<ChatbotScreen> {
           () => _messages.add(ChatMessage(text: botReply, isUser: false)),
         );
       } else {
-        setState(
-          () => _messages.add(
-            ChatMessage(
-              text: "Lỗi kết nối! Vui lòng thử lại sau.",
-              isUser: false,
-            ),
-          ),
+        final err = AuthHttpClient.extractErrorMessage(
+          response,
+          fallback: "Lỗi kết nối! Vui lòng thử lại sau.",
         );
+        setState(() => _messages.add(ChatMessage(text: err, isUser: false)));
       }
     } catch (_) {
       if (!mounted) return;

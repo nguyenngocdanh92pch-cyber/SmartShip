@@ -1,0 +1,293 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model (SmartShip_v2 Flutter Chat)
+// ===============================================================
+//
+// Authentication:
+//   - Firebase Custom Token minted by SmartShip `auth-service` (`POST /auth/firebase-token`).
+//   - `request.auth.uid`: stringified numeric user ID matching `^[0-9]+$` (e.g. "102", "204").
+//   - `request.auth.token.role`: custom claim in ['SENDER', 'DRIVER', 'ADMIN'].
+//
+// Collection: ChatRooms
+// Document ID: "{uidA}_{uidB}" where uidA > uidB lexicographically and both match `^[0-9]+$`.
+// Fields:
+//   - participants: list<string> (required, immutable membership, size == 2, distinct numeric UIDs,
+//                   must contain request.auth.uid, must match canonical roomId "{uidA}_{uidB}")
+//   - peerNames: map<string, string> (optional, keys subset of participants, values 1..100 chars)
+//   - lastMessage: string (optional, 1..2000 chars)
+//   - lastUpdated: timestamp (optional, must equal request.time on create or when updated;
+//                  once set, cannot be deleted; may remain unchanged during mark-as-read merges)
+//   - readBy: map<string, bool> (optional, keys subset of participants, values boolean)
+//
+// Subcollection: ChatRooms/{roomId}/Messages
+// Document ID: auto-generated Firestore document ID
+// Fields (append-only; updates and deletes are denied):
+//   - senderId: string (required, numeric UID, must equal request.auth.uid)
+//   - receiverId: string (required, numeric UID, must be in parent room's participants, != senderId)
+//   - content: string (required, 1..2000 chars)
+//   - timestamp: timestamp (required, must equal request.time)
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Validate SmartShip's stringified numeric user ID format (1..32 digits)
+    function isValidNumericUid(uid) {
+      return uid is string &&
+        uid.size() >= 1 &&
+        uid.size() <= 32 &&
+        uid.matches('^[0-9]+$');
+    }
+
+    // Verify the Firebase Custom Token contains an authorized SmartShip role claim
+    function hasValidSmartShipRole() {
+      return 'role' in request.auth.token &&
+        request.auth.token.role in ['SENDER', 'DRIVER', 'ADMIN'];
+    }
+
+    // Check if the caller is authenticated via a SmartShip custom token
+    function isAuthenticated() {
+      return request.auth != null &&
+        isValidNumericUid(request.auth.uid) &&
+        hasValidSmartShipRole();
+    }
+
+    // Check if the authenticated caller matches the specified userId
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Validate that a map/document contains all required fields
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    // Validate that a map/document contains only allowed fields (prevents schema pollution)
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    // Validate deterministic roomId format "{uidA}_{uidB}"
+    function isValidRoomId(roomId) {
+      return roomId is string &&
+        roomId.size() >= 3 &&
+        roomId.size() <= 65 &&
+        roomId.matches('^[0-9]+_[0-9]+$');
+    }
+
+    // Check if the authenticated caller is one of the two distinct UIDs encoded in roomId.
+    // Safely scopes non-existent document `get` checks to the caller's own candidate rooms
+    // without exposing an existence oracle for third-party conversations.
+    function isParticipantInRoomId(roomId) {
+      return isValidNumericUid(request.auth.uid) &&
+        isValidRoomId(roomId) &&
+        roomId != (request.auth.uid + '_' + request.auth.uid) &&
+        (
+          roomId.matches('^' + request.auth.uid + '_[0-9]+$') ||
+          roomId.matches('^[0-9]+_' + request.auth.uid + '$')
+        );
+    }
+
+    // Check if the authenticated caller is in a ChatRoom document's participants list.
+    // Kept minimal on `resource.data` so Firestore's query analyzer statically approves
+    // `.where('participants', arrayContains: currentUserId)` list queries.
+    function isRoomParticipant(roomData) {
+      return request.auth.uid in roomData.participants;
+    }
+
+    // Enforce canonical roomId ordering: "{uidA}_{uidB}" where uidA > uidB lexicographically
+    function matchesCanonicalRoomId(roomId, participants) {
+      return (participants[0] > participants[1] && roomId == (participants[0] + '_' + participants[1])) ||
+        (participants[1] > participants[0] && roomId == (participants[1] + '_' + participants[0]));
+    }
+
+    // Deep validation of participants array:
+    // exactly 2 distinct numeric UIDs, includes caller, and matches canonical roomId
+    function isValidParticipants(roomId, participants) {
+      return participants is list &&
+        participants.size() == 2 &&
+        isValidNumericUid(participants[0]) &&
+        isValidNumericUid(participants[1]) &&
+        participants[0] != participants[1] &&
+        request.auth.uid in participants &&
+        matchesCanonicalRoomId(roomId, participants);
+    }
+
+    // Enforce immutable participant membership on update (exact same 2-member set).
+    // Accepts either element order because Flutter merges `[currentUserId, peerId]`,
+    // while strictly preventing adding, removing, duplicating, or swapping participants.
+    function participantsUnchanged(before, after) {
+      return before is list &&
+        before.size() == 2 &&
+        after is list &&
+        after.size() == 2 &&
+        (
+          (after[0] == before[0] && after[1] == before[1]) ||
+          (after[0] == before[1] && after[1] == before[0])
+        );
+    }
+
+    // Validate display name strings with bounded length (1..100 chars)
+    function isValidDisplayName(name) {
+      return name is string && name.size() >= 1 && name.size() <= 100;
+    }
+
+    // Validate optional peerNames map: keys must be participant UIDs, values 1..100 char strings
+    function isValidPeerNames(data) {
+      let p0 = data.participants[0];
+      let p1 = data.participants[1];
+      return !('peerNames' in data) || (
+        data.peerNames is map &&
+        data.peerNames.keys().hasOnly(data.participants) &&
+        (!(p0 in data.peerNames) || isValidDisplayName(data.peerNames[p0])) &&
+        (!(p1 in data.peerNames) || isValidDisplayName(data.peerNames[p1]))
+      );
+    }
+
+    // Validate optional readBy map: keys must be participant UIDs, values booleans
+    function isValidReadBy(data) {
+      let p0 = data.participants[0];
+      let p1 = data.participants[1];
+      return !('readBy' in data) || (
+        data.readBy is map &&
+        data.readBy.keys().hasOnly(data.participants) &&
+        (!(p0 in data.readBy) || data.readBy[p0] is bool) &&
+        (!(p1 in data.readBy) || data.readBy[p1] is bool)
+      );
+    }
+
+    // Validate optional lastMessage string with bounded length (1..2000 chars)
+    function isValidLastMessage(data) {
+      return !('lastMessage' in data) || (
+        data.lastMessage is string &&
+        data.lastMessage.size() >= 1 &&
+        data.lastMessage.size() <= 2000
+      );
+    }
+
+    // Validate optional lastUpdated timestamp on create (must be server timestamp)
+    function isValidLastUpdatedOnCreate(data) {
+      return !('lastUpdated' in data) || (
+        data.lastUpdated is timestamp &&
+        data.lastUpdated == request.time
+      );
+    }
+
+    // Validate optional lastUpdated timestamp on update:
+    // - Once set, cannot be removed
+    // - Must either remain unchanged (e.g. mark-as-read merge) or be set to request.time
+    function isValidLastUpdatedOnUpdate(existing, incoming) {
+      return (!('lastUpdated' in existing) && !('lastUpdated' in incoming)) || (
+        'lastUpdated' in incoming &&
+        incoming.lastUpdated is timestamp &&
+        (
+          ('lastUpdated' in existing && incoming.lastUpdated == existing.lastUpdated) ||
+          incoming.lastUpdated == request.time
+        )
+      );
+    }
+
+    // Construct path to parent ChatRoom document
+    function chatRoomPath(roomId) {
+      return /databases/$(database)/documents/ChatRooms/$(roomId);
+    }
+
+    // Check that parent ChatRoom exists and the caller is one of its participants
+    function isExistingRoomParticipant(roomId) {
+      return isAuthenticated() &&
+        isValidRoomId(roomId) &&
+        exists(chatRoomPath(roomId)) &&
+        isRoomParticipant(get(chatRoomPath(roomId)).data);
+    }
+
+    // ===============================================================
+    // Domain Validators (Called in both create and update rules)
+    // ===============================================================
+
+    function isValidChatRoom(roomId, data) {
+      return isValidRoomId(roomId) &&
+        hasOnlyAllowedFields(data, ['participants', 'peerNames', 'lastMessage', 'lastUpdated', 'readBy']) &&
+        hasRequiredFields(data, ['participants']) &&
+        isValidParticipants(roomId, data.participants) &&
+        isValidPeerNames(data) &&
+        isValidLastMessage(data) &&
+        isValidReadBy(data) &&
+        (!('lastUpdated' in data) || data.lastUpdated is timestamp);
+    }
+
+    function isValidMessage(roomId, data) {
+      let roomData = get(chatRoomPath(roomId)).data;
+      return hasOnlyAllowedFields(data, ['senderId', 'receiverId', 'content', 'timestamp']) &&
+        hasRequiredFields(data, ['senderId', 'receiverId', 'content', 'timestamp']) &&
+        isValidNumericUid(data.senderId) &&
+        isOwner(data.senderId) &&
+        isValidNumericUid(data.receiverId) &&
+        data.receiverId != request.auth.uid &&
+        data.receiverId in roomData.participants &&
+        data.content is string &&
+        data.content.size() >= 1 &&
+        data.content.size() <= 2000 &&
+        data.timestamp is timestamp &&
+        data.timestamp == request.time;
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    match /ChatRooms/{roomId} {
+      // Allow `get` on an existing room only if caller is a participant,
+      // or on a non-existent room only if caller's UID is encoded in roomId.
+      allow get: if isAuthenticated() && (
+        (resource != null && isRoomParticipant(resource.data)) ||
+        (resource == null && isParticipantInRoomId(roomId))
+      );
+
+      // Allow `list` queries scoped by `.where('participants', arrayContains: currentUserId)`.
+      allow list: if isAuthenticated() &&
+        isRoomParticipant(resource.data);
+
+      // Allow creating a room only with valid canonical roomId, 2 distinct numeric participants
+      // including the caller, whitelisted fields, and server timestamp if lastUpdated is provided.
+      allow create: if isAuthenticated() &&
+        isValidChatRoom(roomId, request.resource.data) &&
+        isValidLastUpdatedOnCreate(request.resource.data);
+
+      // Allow updating an existing room only by an existing participant,
+      // enforcing full schema validation, immutable participant membership, and valid timestamp updates.
+      allow update: if isAuthenticated() &&
+        isRoomParticipant(resource.data) &&
+        isValidChatRoom(roomId, request.resource.data) &&
+        participantsUnchanged(resource.data.participants, request.resource.data.participants) &&
+        isValidLastUpdatedOnUpdate(resource.data, request.resource.data);
+
+      // Chat rooms cannot be deleted by clients.
+      allow delete: if false;
+
+      match /Messages/{messageId} {
+        // Only participants of an existing parent ChatRoom can read its messages.
+        allow read: if isExistingRoomParticipant(roomId);
+
+        // Only participants of an existing parent ChatRoom can append valid messages.
+        allow create: if isExistingRoomParticipant(roomId) &&
+          isValidMessage(roomId, request.resource.data);
+
+        // Messages are an immutable append-only log.
+        allow update, delete: if false;
+      }
+    }
+
+    // ===============================================================
+    // Default Deny — block all other collections and paths
+    // ===============================================================
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

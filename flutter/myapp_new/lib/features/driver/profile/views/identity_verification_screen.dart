@@ -75,31 +75,44 @@ class _IdentityVerificationScreenState
       // 1. Upload ảnh lên GCS nếu có chọn mới
       if (_localIdCardFile != null) {
         newIdUrl = await ApiService.uploadImage(_localIdCardFile!);
+        if (newIdUrl == null) {
+          throw Exception("Không thể tải ảnh CCCD lên máy chủ");
+        }
       }
       if (_localLicenseFile != null) {
         newLicenseUrl = await ApiService.uploadImage(_localLicenseFile!);
+        if (newLicenseUrl == null) {
+          throw Exception("Không thể tải ảnh bằng lái lên máy chủ");
+        }
       }
 
       // 2. Gói thông tin xe người dùng nhập thành chuỗi JSON
-      Map<String, String> vehicleMap = {
+      final vehicleMap = {
         "make": _makeController.text.trim(),
         "plate": _plateController.text.trim(),
       };
+      final vehicleInfoJson = jsonEncode(vehicleMap);
 
-      // 3. Cập nhật lại đối tượng profile
-      widget.userProfile.idCardImageUrl = newIdUrl;
-      widget.userProfile.driverLicenseUrl = newLicenseUrl;
-      widget.userProfile.vehicleInfo = jsonEncode(vehicleMap);
+      // 3. Gửi hồ sơ KYC qua endpoint chuyên dụng PUT /users/me/kyc
+      final updated = await ApiService.updateDriverKyc(
+        idCardImageUrl: newIdUrl,
+        driverLicenseUrl: newLicenseUrl,
+        vehicleInfo: vehicleInfoJson,
+      );
 
-      // 4. Gọi API lưu toàn bộ vào Database
-      bool success = await ApiService.updateProfile(widget.userProfile);
+      if (updated != null) {
+        widget.userProfile.idCardImageUrl = updated.idCardImageUrl ?? newIdUrl;
+        widget.userProfile.driverLicenseUrl =
+            updated.driverLicenseUrl ?? newLicenseUrl;
+        widget.userProfile.vehicleInfo = updated.vehicleInfo ?? vehicleInfoJson;
 
-      if (success) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text("Đã lưu thông tin xe và giấy tờ!")),
+            const SnackBar(
+              content: Text("Đã lưu thông tin xe và giấy tờ KYC!"),
+            ),
           );
-          Navigator.pop(context); // Trở về màn hình Profile
+          Navigator.pop(context, true);
         }
       } else {
         throw Exception("API trả về lỗi");

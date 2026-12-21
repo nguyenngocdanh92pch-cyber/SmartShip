@@ -1,11 +1,10 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
 import 'package:fl_chart/fl_chart.dart';
 import '../models/earnings_summary.dart';
 import '../../profile/views/profile_screen.dart';
+import '../../../../core/services/auth_http_client.dart';
 import '../../../../core/utils/session_manager.dart';
-import '../../../../core/utils/api_config.dart';
 
 // ── Design tokens ──────────────────────────────────────────────
 const _bgDeep = Color(0xFF080D1A); // page background
@@ -33,8 +32,6 @@ class _EarningsScreenState extends State<EarningsScreen>
   bool isLoading = true;
   EarningsSummary? currentData;
   String currentPeriod = 'daily';
-
-  final String apiGatewayUrl = ApiConfig.baseUrl;
 
   @override
   void initState() {
@@ -76,21 +73,21 @@ class _EarningsScreenState extends State<EarningsScreen>
         return;
       }
 
-      final response = await http.get(
-        Uri.parse(
-          '$apiGatewayUrl/shipments/earnings/driver/$driverId?period=$currentPeriod',
-        ),
+      final response = await AuthHttpClient.instance.get(
+        '/shipments/earnings/driver/$driverId',
+        queryParameters: {'period': currentPeriod},
       );
 
       if (response.statusCode == 200) {
         final decodedData = jsonDecode(utf8.decode(response.bodyBytes));
+        if (!mounted) return;
         setState(() {
           currentData = EarningsSummary.fromJson(decodedData);
           isLoading = false;
         });
       } else {
         debugPrint("API Error: ${response.statusCode}");
-        setState(() => isLoading = false);
+        if (mounted) setState(() => isLoading = false);
       }
     } catch (e) {
       debugPrint("Lỗi kết nối: $e");
@@ -423,7 +420,7 @@ class _EarningsScreenState extends State<EarningsScreen>
               ),
               const SizedBox(width: 6),
               const Text(
-                'Thu nhập (USD)',
+                'Thu nhập (VNĐ)',
                 style: TextStyle(fontSize: 11, color: _textSec),
               ),
             ],

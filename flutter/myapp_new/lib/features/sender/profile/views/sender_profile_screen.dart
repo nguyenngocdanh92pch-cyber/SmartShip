@@ -764,8 +764,8 @@ class _SenderProfileScreenState extends State<SenderProfileScreen>
           } catch (e) {
             debugPrint("Lỗi hủy Topic: $e");
           }
-          await SessionManager.logout();
-          if (context.mounted) {
+          await ApiService.logout();
+          if (mounted) {
             Navigator.pushAndRemoveUntil(
               context,
               MaterialPageRoute(builder: (_) => const LoginScreen()),

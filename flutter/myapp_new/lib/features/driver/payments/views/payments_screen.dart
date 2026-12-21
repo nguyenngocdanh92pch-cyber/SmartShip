@@ -1,9 +1,7 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
 import 'package:intl/intl.dart';
-import '../../../../core/utils/api_config.dart';
-import '../../../../core/utils/session_manager.dart';
+import '../../../../core/services/auth_http_client.dart';
 
 // ── Design tokens ──────────────────────────────────────────────
 const _bgDeep = Color(0xFF080D1A);
@@ -29,7 +27,7 @@ class _PaymentsScreenState extends State<PaymentsScreen> {
   bool _isLoading = true;
   double _currentBalance = 0.0;
   List<dynamic> _transactions = [];
-  final String _apiUrl = ApiConfig.baseUrl;
+  String _bankInfo = 'Vietcombank 0123456789';
 
   @override
   void initState() {
@@ -40,38 +38,33 @@ class _PaymentsScreenState extends State<PaymentsScreen> {
   Future<void> _fetchWalletData() async {
     setState(() => _isLoading = true);
     try {
-      int? driverId = await SessionManager.getUserId();
-      final response = await http.get(
-        Uri.parse("$_apiUrl/shipments/wallet/my-wallet"),
-        headers: {'X-User-Id': driverId.toString()},
+      final response = await AuthHttpClient.instance.get(
+        '/shipments/wallet/my-wallet',
       );
       if (response.statusCode == 200) {
         final data = jsonDecode(utf8.decode(response.bodyBytes));
+        if (!mounted) return;
         setState(() {
           _currentBalance = (data['balance'] ?? 0).toDouble();
-          _transactions = data['transactions'] ?? [];
+          _transactions = (data['history'] ?? data['transactions'] ?? [])
+              as List<dynamic>;
           _isLoading = false;
         });
       } else {
-        setState(() => _isLoading = false);
+        if (mounted) setState(() => _isLoading = false);
       }
     } catch (e) {
       debugPrint("Lỗi tải ví: $e");
-      setState(() => _isLoading = false);
+      if (mounted) setState(() => _isLoading = false);
     }
   }
 
-  Future<void> _executeWithdrawal() async {
+  Future<void> _executeWithdrawal(int amount, String bankInfo) async {
     setState(() => _isLoading = true);
     try {
-      int? driverId = await SessionManager.getUserId();
-      final response = await http.post(
-        Uri.parse("$_apiUrl/shipments/wallet/withdraw"),
-        headers: {'X-User-Id': driverId.toString()},
-        body: {
-          'amount': _currentBalance.toString(),
-          'bankInfo': 'Chase Bank **** 1234',
-        },
+      final response = await AuthHttpClient.instance.post(
+        '/shipments/wallet/withdraw',
+        body: {'amount': amount, 'bankInfo': bankInfo.trim()},
       );
       if (response.statusCode == 200) {
         if (mounted) {
@@ -79,13 +72,22 @@ class _PaymentsScreenState extends State<PaymentsScreen> {
         }
         _fetchWalletData();
       } else {
-        setState(() => _isLoading = false);
-        if (mounted) _showSnackBar(response.body, isError: true);
+        if (mounted) {
+          setState(() => _isLoading = false);
+          _showSnackBar(
+            AuthHttpClient.extractErrorMessage(
+              response,
+              fallback: 'Rút tiền thất bại!',
+            ),
+            isError: true,
+          );
+        }
       }
     } catch (e) {
-      setState(() => _isLoading = false);
-      if (mounted)
+      if (mounted) {
+        setState(() => _isLoading = false);
         _showSnackBar("Lỗi kết nối mạng, vui lòng thử lại!", isError: true);
+      }
     }
   }
 
@@ -112,10 +114,16 @@ class _PaymentsScreenState extends State<PaymentsScreen> {
   }
 
   void _handleCashOut() {
-    if (_currentBalance <= 0) {
-      _showSnackBar("Số dư không đủ để rút!", isError: true);
+    final int maxWithdrawable = _currentBalance.floor();
+    if (maxWithdrawable < 50000) {
+      _showSnackBar("Số dư tối thiểu để rút là 50.000đ!", isError: true);
       return;
     }
+    final amountController = TextEditingController(
+      text: maxWithdrawable.toString(),
+    );
+    final bankController = TextEditingController(text: _bankInfo);
+
     showDialog(
       context: context,
       builder: (ctx) => Dialog(
@@ -149,14 +157,23 @@ class _PaymentsScreenState extends State<PaymentsScreen> {
                   color: _textPri,
                 ),
               ),
-              const SizedBox(height: 8),
-              Text(
-                'Bạn muốn rút ${_currentBalance.toStringAsFixed(0)} đ\nvề tài khoản Chase Bank?',
-                textAlign: TextAlign.center,
-                style: const TextStyle(
-                  fontSize: 13,
-                  color: _textSec,
-                  height: 1.5,
+              const SizedBox(height: 14),
+              TextField(
+                controller: amountController,
+                keyboardType: TextInputType.number,
+                style: const TextStyle(color: _textPri),
+                decoration: const InputDecoration(
+                  labelText: 'Số tiền rút (tối thiểu 50.000đ)',
+                  labelStyle: TextStyle(color: _textSec),
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: bankController,
+                style: const TextStyle(color: _textPri),
+                decoration: const InputDecoration(
+                  labelText: 'Thông tin ngân hàng (VD: VCB 0123456789 TEN)',
+                  labelStyle: TextStyle(color: _textSec),
                 ),
               ),
               const SizedBox(height: 24),
@@ -189,8 +206,29 @@ class _PaymentsScreenState extends State<PaymentsScreen> {
                         ),
                       ),
                       onPressed: () {
+                        final amount = int.tryParse(
+                          amountController.text.trim(),
+                        );
+                        final bank = bankController.text.trim();
+                        if (amount == null ||
+                            amount < 50000 ||
+                            amount > maxWithdrawable) {
+                          _showSnackBar(
+                            'Số tiền rút phải từ 50.000đ đến $maxWithdrawableđ',
+                            isError: true,
+                          );
+                          return;
+                        }
+                        if (bank.length < 5) {
+                          _showSnackBar(
+                            'Thông tin ngân hàng tối thiểu 5 ký tự',
+                            isError: true,
+                          );
+                          return;
+                        }
+                        setState(() => _bankInfo = bank);
                         Navigator.pop(ctx);
-                        _executeWithdrawal();
+                        _executeWithdrawal(amount, bank);
                       },
                       child: const Text(
                         'Rút ngay',

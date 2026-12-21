@@ -6,6 +6,7 @@ import 'package:latlong2/latlong.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:http/http.dart' as http;
 
+import '../../../../core/services/auth_http_client.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../shared_widgets/picked_up_slider.dart';
 import '../../../../core/utils/session_manager.dart';
@@ -23,7 +24,6 @@ class OrdersView extends StatefulWidget {
 
 class _OrdersViewState extends State<OrdersView> {
   final MapController _mapController = MapController();
-  final String apiGatewayUrl = ApiConfig.baseUrl;
 
   // Thêm biến này để lưu lại những ID đơn hàng đã bấm nút "Đã đến nơi"
   final Set<int> _notifiedPickupOrders = {};
@@ -90,6 +90,7 @@ class _OrdersViewState extends State<OrdersView> {
         timeLimit: const Duration(seconds: 15),
       );
 
+      if (!mounted) return;
       setState(() {
         driverLocation = LatLng(initPos.latitude, initPos.longitude);
       });
@@ -137,14 +138,16 @@ class _OrdersViewState extends State<OrdersView> {
     }
 
     try {
-      int? driverId = await SessionManager.getUserId();
+      final int? driverId = await SessionManager.getUserId();
+      if (driverId == null) {
+        if (mounted) setState(() => isLoading = false);
+        return;
+      }
 
-      final response = await http
-          .get(
-            Uri.parse('$apiGatewayUrl/shipments/driver/$driverId/accepted'),
-            headers: {'X-User-Id': driverId.toString()},
-          )
-          .timeout(const Duration(seconds: 10));
+      final response = await AuthHttpClient.instance.get(
+        '/shipments/driver/$driverId/accepted',
+        timeout: const Duration(seconds: 10),
+      );
 
       if (response.statusCode == 200) {
         final List<dynamic> data = jsonDecode(utf8.decode(response.bodyBytes));
@@ -157,36 +160,38 @@ class _OrdersViewState extends State<OrdersView> {
           return;
         }
 
-        String driverCoord =
-            "${driverLocation!.longitude},${driverLocation!.latitude}";
-        List<String> pickupAddresses = acceptedShipments
-            .map((s) => "${s.pickupLongitude},${s.pickupLatitude}")
-            .toList();
-
-        String urlParams = "driverLocation=$driverCoord";
-        for (String addr in pickupAddresses) {
-          urlParams += "&pickupAddresses=$addr";
-        }
-
-        final optimizeRes = await http
-            .get(Uri.parse('$apiGatewayUrl/routing/optimize?$urlParams'))
-            .timeout(const Duration(seconds: 10));
+        // Backend `GET /routing/optimize?coordinates=lng,lat;lng,lat;...`
+        final coordParts = <String>[
+          '${driverLocation!.longitude},${driverLocation!.latitude}',
+          ...acceptedShipments.map(
+            (s) => '${s.pickupLongitude},${s.pickupLatitude}',
+          ),
+        ];
+        final optimizeRes = await AuthHttpClient.instance.get(
+          '/routing/optimize',
+          queryParameters: {'coordinates': coordParts.join(';')},
+          timeout: const Duration(seconds: 10),
+        );
 
         if (optimizeRes.statusCode == 200) {
           final optimizeData = jsonDecode(utf8.decode(optimizeRes.bodyBytes));
-          String? waypointsStr = optimizeData['waypointsData'];
+          final String? waypointsStr = optimizeData['waypointsData'];
 
           if (waypointsStr != null && waypointsStr.isNotEmpty) {
-            List<dynamic> waypoints = jsonDecode(waypointsStr);
+            final List<dynamic> waypoints = jsonDecode(waypointsStr);
             final originalList = List<ShipmentModel>.from(acceptedShipments);
 
-            acceptedShipments.sort((a, b) {
-              int indexA = originalList.indexOf(a) + 1;
-              int indexB = originalList.indexOf(b) + 1;
-              int waypointA = waypoints[indexA]['waypoint_index'];
-              int waypointB = waypoints[indexB]['waypoint_index'];
-              return waypointA.compareTo(waypointB);
-            });
+            if (waypoints.length > acceptedShipments.length) {
+              acceptedShipments.sort((a, b) {
+                final int indexA = originalList.indexOf(a) + 1;
+                final int indexB = originalList.indexOf(b) + 1;
+                final int waypointA =
+                    (waypoints[indexA]['waypoint_index'] as num).toInt();
+                final int waypointB =
+                    (waypoints[indexB]['waypoint_index'] as num).toInt();
+                return waypointA.compareTo(waypointB);
+              });
+            }
           }
         }
 
@@ -207,44 +212,42 @@ class _OrdersViewState extends State<OrdersView> {
 
   Future<void> _fetchRouteGeometry() async {
     if (driverLocation == null || optimizedOrders.isEmpty) return;
+    if (ApiConfig.mapboxToken.isEmpty) return;
 
     String coords = "${driverLocation!.longitude},${driverLocation!.latitude}";
     for (var order in optimizedOrders) {
       coords += ";${order.pickupLongitude},${order.pickupLatitude}";
     }
 
-    String token =
-        "pk.eyJ1IjoibmdvY2RhbmgwMjAzMjAwNSIsImEiOiJjbW85ZmluejMwOGs4MndvaXU1MDc4aG1xIn0.R9tJL97Mm909Xwt1GE4I3w";
-    String url =
-        "https://api.mapbox.com/directions/v5/mapbox/driving/$coords?geometries=geojson&overview=full&access_token=$token";
+    final url =
+        "https://api.mapbox.com/directions/v5/mapbox/driving/$coords?geometries=geojson&overview=full&access_token=${ApiConfig.mapboxToken}";
 
     try {
       final res = await http.get(Uri.parse(url));
       if (res.statusCode == 200) {
         final data = jsonDecode(res.body);
         if (data['routes'] != null && data['routes'].isNotEmpty) {
-          List<dynamic> coordinates =
+          final List<dynamic> coordinates =
               data['routes'][0]['geometry']['coordinates'];
           if (mounted) {
             setState(() {
               actualRoutePoints = coordinates
-                  .map((c) => LatLng(c[1], c[0]))
+                  .map((c) => LatLng((c[1] as num).toDouble(), (c[0] as num).toDouble()))
                   .toList();
             });
           }
         }
       }
     } catch (e) {
-      debugPrint("❌ Lỗi vẽ đường Mapbox: $e");
+      debugPrint("Lỗi vẽ đường Mapbox: $e");
     }
   }
 
   Future<bool> _updateShipmentStatus(int shipmentId, String status) async {
     try {
-      int? driverId = await SessionManager.getUserId();
-      final response = await http.put(
-        Uri.parse('$apiGatewayUrl/shipments/$shipmentId/status?status=$status'),
-        headers: {'X-User-Id': driverId.toString()},
+      final response = await AuthHttpClient.instance.put(
+        '/shipments/$shipmentId/status',
+        queryParameters: {'status': status},
       );
       return response.statusCode == 200;
     } catch (e) {
@@ -308,29 +311,19 @@ class _OrdersViewState extends State<OrdersView> {
     }
   }
 
-  // Hàm gọi API gửi thông báo khách ra nhận hàng
   Future<void> _notifyArrivedAtPickup(ShipmentModel order) async {
-    // Nếu đã thông báo rồi thì không gọi API nữa
     if (_notifiedPickupOrders.contains(order.id)) return;
 
     try {
-      final driverId = await SessionManager.getUserId();
-      final token = await SessionManager.getToken();
-
-      final response = await http.post(
-        Uri.parse('$apiGatewayUrl/shipments/${order.id}/arrived-pickup'),
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': 'Bearer $token',
-          'X-User-Id': driverId.toString(),
-        },
+      final response = await AuthHttpClient.instance.post(
+        '/shipments/${order.id}/arrived-pickup',
       );
 
       if (response.statusCode == 200) {
-        setState(() {
-          _notifiedPickupOrders.add(order.id); // Đánh dấu là đã báo
-        });
         if (mounted) {
+          setState(() {
+            _notifiedPickupOrders.add(order.id);
+          });
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
               content: Text("Đã gửi thông báo đến người gửi!"),
@@ -350,6 +343,37 @@ class _OrdersViewState extends State<OrdersView> {
           ),
         );
       }
+    }
+  }
+
+  Future<void> _completeDelivery(int orderIndex) async {
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (c) => const Center(child: CircularProgressIndicator()),
+    );
+    final order = optimizedOrders[orderIndex];
+    final deliveringOk = await _updateShipmentStatus(order.id, 'DELIVERING');
+    final deliveredOk = deliveringOk
+        ? await _updateShipmentStatus(order.id, 'DELIVERED')
+        : false;
+    if (mounted) Navigator.pop(context);
+    if (!mounted) return;
+    if (deliveredOk) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Đã giao thành công đơn #${order.id}!'),
+          backgroundColor: Colors.green,
+        ),
+      );
+      _fetchAndOptimizeRoute();
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Không thể cập nhật trạng thái giao hàng.'),
+          backgroundColor: Colors.red,
+        ),
+      );
     }
   }
 
@@ -502,8 +526,8 @@ class _OrdersViewState extends State<OrdersView> {
       options: MapOptions(initialCenter: driverLocation!, initialZoom: 14.0),
       children: [
         TileLayer(
-          urlTemplate:
-              'https://api.mapbox.com/styles/v1/mapbox/navigation-night-v1/tiles/256/{z}/{x}/{y}@2x?access_token=pk.eyJ1IjoibmdvY2RhbmgwMjAzMjAwNSIsImEiOiJjbW85ZmluejMwOGs4MndvaXU1MDc4aG1xIn0.R9tJL97Mm909Xwt1GE4I3w',
+          urlTemplate: ApiConfig.mapTileUrl(mapboxStyle: 'navigation-night-v1'),
+          userAgentPackageName: 'com.smartship.driver',
         ),
         PolylineLayer(
           polylines: [
@@ -755,6 +779,18 @@ class _OrdersViewState extends State<OrdersView> {
                   fontWeight: FontWeight.bold,
                   fontSize: 16,
                 ),
+              ),
+            ),
+            const SizedBox(height: 10),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton(
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: Colors.greenAccent,
+                  side: const BorderSide(color: Colors.greenAccent),
+                ),
+                onPressed: () => _completeDelivery(index),
+                child: const Text('Giao thẳng & Hoàn tất (DELIVERED)'),
               ),
             ),
           ],

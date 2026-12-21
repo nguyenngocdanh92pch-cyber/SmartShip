@@ -1,9 +1,8 @@
-import 'dart:convert';
 import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
+import '../../../../core/services/auth_http_client.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/utils/session_manager.dart';
-import '../../../../core/utils/api_config.dart';
+import '../../../auth/views/login_screen.dart';
 
 class ChangePasswordScreen extends StatefulWidget {
   const ChangePasswordScreen({super.key});
@@ -52,36 +51,26 @@ class _ChangePasswordScreenState extends State<ChangePasswordScreen> {
       return;
     }
 
-    if (newPass.length < 6) {
+    if (newPass.length < 8 || newPass.length > 64) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text("Mật khẩu mới phải có ít nhất 6 ký tự!"),
+          content: Text("Mật khẩu mới phải có độ dài từ 8 đến 64 ký tự!"),
           backgroundColor: Colors.orange,
         ),
       );
       return;
     }
 
-    // 3. Bắt đầu gọi API
     setState(() => _isLoading = true);
 
     try {
-      int? userId = await SessionManager.getUserId();
-      if (userId == null) throw Exception("Không tìm thấy ID người dùng!");
-
-      // 🌟 LƯU Ý: Đổi 'auth' thành đường dẫn chính xác của Auth Service qua API Gateway
-      final url = Uri.parse(
-        "${ApiConfig.baseUrl}/auth/change-password/$userId",
-      );
-
-      final response = await http.put(
-        url,
-        headers: {'Content-Type': 'application/json; charset=UTF-8'},
-        body: jsonEncode({
-          "oldPassword": oldPass,
-          "newPassword": newPass,
-          "confirmPassword": confirmPass,
-        }),
+      final response = await AuthHttpClient.instance.put(
+        '/auth/me/password',
+        body: {
+          'oldPassword': oldPass,
+          'newPassword': newPass,
+          'confirmPassword': confirmPass,
+        },
       );
 
       if (mounted) {
@@ -89,21 +78,29 @@ class _ChangePasswordScreenState extends State<ChangePasswordScreen> {
       }
 
       if (response.statusCode == 200) {
-        // Nếu thành công
+        // Backend revokes all tokens on password change; clear session and redirect to Login
+        await SessionManager.logout();
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
-              content: Text("Đổi mật khẩu thành công!"),
+              content: Text("Đổi mật khẩu thành công! Vui lòng đăng nhập lại."),
               backgroundColor: Colors.green,
             ),
           );
-          Navigator.pop(context); // Trở về màn hình trước
+          Navigator.pushAndRemoveUntil(
+            context,
+            MaterialPageRoute(builder: (_) => const LoginScreen()),
+            (route) => false,
+          );
         }
       } else {
-        // Nếu Backend báo lỗi (Sai mật khẩu cũ, v.v...)
         if (mounted) {
+          final msg = AuthHttpClient.extractErrorMessage(
+            response,
+            fallback: 'Đổi mật khẩu thất bại!',
+          );
           ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text(response.body), backgroundColor: Colors.red),
+            SnackBar(content: Text(msg), backgroundColor: Colors.red),
           );
         }
       }

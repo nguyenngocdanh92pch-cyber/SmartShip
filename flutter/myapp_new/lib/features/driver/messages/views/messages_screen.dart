@@ -199,7 +199,7 @@ class MessagesListScreen extends StatelessWidget {
       color: Colors.transparent,
       child: InkWell(
         onTap: () {
-          // Đánh dấu đã đọc khi mở chat
+          // Đánh dấu đã đọc trên phòng đã tồn tại bằng update() (phù hợp firestore.rules)
           FirebaseFirestore.instance
               .collection('ChatRooms')
               .doc(
@@ -207,9 +207,8 @@ class MessagesListScreen extends StatelessWidget {
                     ? '${currentUserId}_$peerId'
                     : '${peerId}_$currentUserId',
               )
-              .set({
-                'readBy': {currentUserId: true},
-              }, SetOptions(merge: true));
+              .update({'readBy.$currentUserId': true})
+              .catchError((_) {});
 
           Navigator.push(
             context,

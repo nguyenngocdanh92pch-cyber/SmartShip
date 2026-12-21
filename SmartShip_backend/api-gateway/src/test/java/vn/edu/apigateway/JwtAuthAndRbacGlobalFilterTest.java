@@ -138,4 +138,49 @@ class JwtAuthAndRbacGlobalFilterTest {
         assertThat(exchange.getResponse().getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
         verifyNoInteractions(chain);
     }
+
+    @Test
+    void filter_shouldAllowAuthenticatedUsersForFirebaseTokenAndBlockAnonymous() {
+        MockServerWebExchange anonExchange = MockServerWebExchange.from(
+                MockServerHttpRequest.post("/auth/firebase-token").build());
+        GatewayFilterChain blockedChain = mock(GatewayFilterChain.class);
+        filter.filter(anonExchange, blockedChain).block();
+        assertThat(anonExchange.getResponse().getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        verifyNoInteractions(blockedChain);
+
+        String senderToken = mintToken(102L, "SENDER", "ACCESS");
+        MockServerWebExchange senderExchange = MockServerWebExchange.from(
+                MockServerHttpRequest.post("/auth/firebase-token")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + senderToken)
+                        .build());
+        AtomicReference<ServerWebExchange> forwarded = new AtomicReference<>();
+        filter.filter(senderExchange, ex -> {
+            forwarded.set(ex);
+            return Mono.empty();
+        }).block();
+        assertThat(forwarded.get()).isNotNull();
+        assertThat(forwarded.get().getRequest().getHeaders().getFirst(JwtAuthAndRbacGlobalFilter.HEADER_USER_ID))
+                .isEqualTo("102");
+    }
+
+    @Test
+    void filter_shouldEnforceDriverRoleOnKycAndAdminRoleOnDriverReject() {
+        String senderToken = mintToken(102L, "SENDER", "ACCESS");
+        MockServerWebExchange senderKyc = MockServerWebExchange.from(
+                MockServerHttpRequest.put("/users/me/kyc")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + senderToken)
+                        .build());
+        GatewayFilterChain blockedChain = mock(GatewayFilterChain.class);
+        filter.filter(senderKyc, blockedChain).block();
+        assertThat(senderKyc.getResponse().getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+
+        String driverToken = mintToken(77L, "DRIVER", "ACCESS");
+        MockServerWebExchange driverReject = MockServerWebExchange.from(
+                MockServerHttpRequest.put("/users/admin/drivers/88/reject")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + driverToken)
+                        .build());
+        filter.filter(driverReject, blockedChain).block();
+        assertThat(driverReject.getResponse().getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+        verifyNoInteractions(blockedChain);
+    }
 }

@@ -1,16 +1,15 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
 import 'package:firebase_messaging/firebase_messaging.dart';
 
 // --- IMPORT ĐỒNG BỘ TỪ CẢ 2 BÊN ---
 import 'package:myapp_new/features/sender/tracking/views/tracking_screen.dart';
-import '../../../../core/theme/app_colors.dart';
-import '../../../../core/utils/session_manager.dart';
-import '../../../../core/utils/api_config.dart';
 import '../../../../core/services/api_service.dart';
+import '../../../../core/services/auth_http_client.dart';
+import '../../../../core/theme/app_colors.dart';
+import '../../../../core/utils/constants.dart';
+import '../../../../core/utils/session_manager.dart';
 import '../../models/sender_shipment_model.dart';
-// 🎯 IMPORT CỤC LEGO CHUÔNG THÔNG BÁO VÀO ĐÂY
 import '../../../../shared_widgets/notification_bell.dart'; 
 
 class SenderHomeScreen extends StatefulWidget {
@@ -23,7 +22,6 @@ class SenderHomeScreen extends StatefulWidget {
 class _SenderHomeScreenState extends State<SenderHomeScreen> {
   SenderShipmentModel? activeOrder;
   bool _isLoading = true;
-  final String apiGatewayUrl = ApiConfig.baseUrl;
 
   @override
   void initState() {
@@ -32,61 +30,46 @@ class _SenderHomeScreenState extends State<SenderHomeScreen> {
     _checkAndSubscribeVip(); // 💎 Tự động cắm ăng-ten nhận diện VIP
   }
 
-  // ==========================================================
-  // 💎 HÀM TỰ ĐỘNG KIỂM TRA HẠNG VIP VÀ ĐĂNG KÝ TOPIC FIREBASE (TỪ XUÂN)
-  // ==========================================================
   Future<void> _checkAndSubscribeVip() async {
     try {
-      int? userId = await SessionManager.getUserId();
-      if (userId == null) return;
+      await FirebaseMessaging.instance.subscribeToTopic(
+        AppConstants.topicAllSenders,
+      );
 
-      // Gọi API lấy Profile để soi Hạng (Tier) từ ApiService
-      final profile = await ApiService.getProfile(userId);
-
+      final profile = await ApiService.getProfile();
       if (profile != null && profile.tier == 'DIAMOND') {
-        await FirebaseMessaging.instance.subscribeToTopic('DIAMOND_SENDERS');
-        debugPrint(
-          "💎 Đã tự động nhận diện Đại Gia và cắm ăng-ten DIAMOND_SENDERS tại Trang chủ!",
+        await FirebaseMessaging.instance.subscribeToTopic(
+          AppConstants.topicDiamondSenders,
         );
       } else {
-        // Lỡ bị giáng cấp hoặc không phải VIP thì hủy để tránh bắt nhầm sóng
         await FirebaseMessaging.instance.unsubscribeFromTopic(
-          'DIAMOND_SENDERS',
+          AppConstants.topicDiamondSenders,
         );
       }
     } catch (e) {
-      debugPrint("❌ Lỗi kiểm tra VIP tại Home: $e");
+      debugPrint("Lỗi kiểm tra VIP tại Home: $e");
     }
   }
 
-  // ==========================================================
-  // 🌟 HÀM LẤY ĐƠN HÀNG HOẠT ĐỘNG MỚI NHẤT
-  // ==========================================================
   Future<void> _fetchActiveOrder() async {
     if (!mounted) return;
     setState(() => _isLoading = true);
 
     try {
-      String? token = await SessionManager.getToken();
-      int? senderId = await SessionManager.getUserId();
-
+      final int? senderId = await SessionManager.getUserId();
       if (senderId == null) {
-        setState(() => _isLoading = false);
+        if (mounted) setState(() => _isLoading = false);
         return;
       }
 
-      // Kết hợp logic API gọi lấy đơn hàng an toàn
-      final response = await http.get(
-        Uri.parse("$apiGatewayUrl/shipments/sender/$senderId/latest"),
-        headers: {
-          'Authorization': 'Bearer $token',
-          'Content-Type': 'application/json',
-        },
+      final response = await AuthHttpClient.instance.get(
+        '/shipments/sender/$senderId/latest',
       );
 
-      if (response.statusCode == 200) {
-        final dynamic decodedData = jsonDecode(response.body);
-        if (decodedData != null && decodedData is Map<String, dynamic>) {
+      if (!mounted) return;
+      if (response.statusCode == 200 && response.bodyBytes.isNotEmpty) {
+        final dynamic decodedData = jsonDecode(utf8.decode(response.bodyBytes));
+        if (decodedData is Map<String, dynamic>) {
           setState(() {
             activeOrder = SenderShipmentModel.fromJson(decodedData);
           });

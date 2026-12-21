@@ -4,10 +4,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:geolocator/geolocator.dart';
-import 'package:http/http.dart' as http;
 import 'package:firebase_messaging/firebase_messaging.dart'; // 🔥 Import Firebase
 
+import '../../../../core/services/auth_http_client.dart';
 import '../../../../core/theme/app_colors.dart';
+import '../../../../core/utils/constants.dart';
 import '../../../../core/utils/session_manager.dart';
 import '../models/shipment_model.dart';
 import '../../../../core/utils/api_config.dart';
@@ -38,8 +39,8 @@ class _HomeScreenState extends State<HomeScreen> {
   // 🌟 BIẾN THEO DÕI CHIỀU CAO DANH SÁCH (Mặc định 35% màn hình)
   double _sheetExtent = 0.35;
 
-  final String apiGatewayUrl = ApiConfig.baseUrl;
   StreamSubscription<Position>? _positionStream;
+  StreamSubscription<RemoteMessage>? _fcmSubscription;
   Timer? _fetchOrdersTimer; // Timer để quét đơn hàng mới mỗi 15s khi Online
 
   @override
@@ -60,6 +61,7 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void dispose() {
     _positionStream?.cancel();
+    _fcmSubscription?.cancel();
     _fetchOrdersTimer?.cancel();
     super.dispose();
   }
@@ -87,24 +89,19 @@ class _HomeScreenState extends State<HomeScreen> {
     if (settings.authorizationStatus == AuthorizationStatus.authorized) {
       debugPrint('✅ Tài xế đã cấp quyền nhận thông báo');
 
-      // 2. Đăng ký các kênh phát thanh
-      await messaging.subscribeToTopic('drivers');
-      await messaging.subscribeToTopic('all_users');
+      // 2. Đăng ký đúng Topic đồng bộ với Backend NotificationService
+      await messaging.subscribeToTopic(AppConstants.topicAllDrivers);
 
-      // Cắm thêm ăng-ten cá nhân (Dành cho trường hợp Backend muốn gửi riêng cho 1 tài xế này)
-      int? driverId = await SessionManager.getUserId();
+      final int? driverId = await SessionManager.getUserId();
       if (driverId != null) {
         await messaging.subscribeToTopic('driver_$driverId');
       }
 
-      // =======================================================
-      // 3. 🎯 BẮT SÓNG VÀ ÉP HIỆN THÔNG BÁO KHI ĐANG MỞ APP
-      // =======================================================
-      FirebaseMessaging.onMessage.listen((RemoteMessage message) {
-        debugPrint('📩 Nhận thông báo Firebase khi đang mở app!');
-
+      _fcmSubscription = FirebaseMessaging.onMessage.listen((
+        RemoteMessage message,
+      ) {
+        if (!mounted) return;
         if (message.notification != null) {
-          // Tự động văng ra một cái bảng nổi (SnackBar) trên màn hình
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               content: Row(
@@ -138,18 +135,15 @@ class _HomeScreenState extends State<HomeScreen> {
                   ),
                 ],
               ),
-              backgroundColor:
-                  AppColors.primary, // Đổi màu xanh cho đồng bộ app
-              behavior: SnackBarBehavior.floating, // Cho nó nổi lềnh phềnh
+              backgroundColor: AppColors.primary,
+              behavior: SnackBarBehavior.floating,
               margin: const EdgeInsets.all(16),
-              duration: const Duration(seconds: 4), // 4 giây sau tự tắt
+              duration: const Duration(seconds: 4),
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(16),
               ),
             ),
           );
-
-          // 🎯 Ép load lại giao diện để cái chuông trên cùng nhảy số ngay lập tức
           setState(() {});
         }
       });
@@ -158,21 +152,21 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  // =========================================================================
-  // API 1: TẢI DANH SÁCH ĐƠN HÀNG PENDING (GET /shipments/available)
-  // =========================================================================
   Future<void> _fetchAvailableShipments() async {
     if (!isOnline) return;
 
     try {
-      // XÂY DỰNG URL ĐỘNG: Gửi kèm tọa độ hiện tại của tài xế nếu có
-      String url = '$apiGatewayUrl/shipments/available';
-      if (driverLocation != null) {
-        url +=
-            '?lat=${driverLocation!.latitude}&lng=${driverLocation!.longitude}';
-      }
+      final query = driverLocation != null
+          ? {
+              'lat': driverLocation!.latitude.toString(),
+              'lng': driverLocation!.longitude.toString(),
+            }
+          : null;
 
-      final response = await http.get(Uri.parse(url));
+      final response = await AuthHttpClient.instance.get(
+        '/shipments/available',
+        queryParameters: query,
+      );
 
       if (response.statusCode == 200) {
         final List<dynamic> data = jsonDecode(utf8.decode(response.bodyBytes));
@@ -185,13 +179,10 @@ class _HomeScreenState extends State<HomeScreen> {
         }
       }
     } catch (e) {
-      debugPrint("❌ Lỗi lấy đơn hàng: $e");
+      debugPrint("Lỗi lấy đơn hàng: $e");
     }
   }
 
-  // =========================================================================
-  // API 2: TÍNH KHOẢNG CÁCH TỪ TÀI XẾ ĐẾN ĐƠN HÀNG (GET /routing/driver/estimate)
-  // =========================================================================
   Future<void> _estimateRouteToShipment(ShipmentModel shipment) async {
     if (driverLocation == null) return;
 
@@ -202,10 +193,15 @@ class _HomeScreenState extends State<HomeScreen> {
     });
 
     try {
-      final url = Uri.parse(
-        '$apiGatewayUrl/routing/driver/estimate?originLng=${driverLocation!.longitude}&originLat=${driverLocation!.latitude}&destLng=${shipment.pickupLongitude}&destLat=${shipment.pickupLatitude}',
+      final response = await AuthHttpClient.instance.get(
+        '/routing/driver/estimate',
+        queryParameters: {
+          'originLng': driverLocation!.longitude.toString(),
+          'originLat': driverLocation!.latitude.toString(),
+          'destLng': shipment.pickupLongitude.toString(),
+          'destLat': shipment.pickupLatitude.toString(),
+        },
       );
-      final response = await http.get(url);
 
       if (response.statusCode == 200) {
         final data = jsonDecode(utf8.decode(response.bodyBytes));
@@ -216,6 +212,11 @@ class _HomeScreenState extends State<HomeScreen> {
             isEstimatingRoute = false;
           });
         }
+      } else if (mounted) {
+        setState(() {
+          currentDistance = "Không thể tính";
+          isEstimatingRoute = false;
+        });
       }
     } catch (e) {
       if (mounted) {
@@ -227,72 +228,55 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  // =========================================================================
-  // API 3: TÀI XẾ BẤM NHẬN ĐƠN (POST /shipments/{id}/accept)
-  // =========================================================================
   Future<void> _acceptShipment(ShipmentModel shipment) async {
     try {
-      int? driverId = await SessionManager.getUserId();
-
       showDialog(
         context: context,
         barrierDismissible: false,
         builder: (context) => const Center(child: CircularProgressIndicator()),
       );
 
-      final response = await http.post(
-        Uri.parse('$apiGatewayUrl/shipments/${shipment.id}/accept'),
-        headers: {
-          'Content-Type': 'application/json',
-          'X-User-Id': driverId.toString(), // API yêu cầu Header này
-        },
+      final response = await AuthHttpClient.instance.post(
+        '/shipments/${shipment.id}/accept',
       );
 
-      Navigator.pop(context); // Tắt loading
+      if (mounted) Navigator.pop(context);
 
+      if (!mounted) return;
       if (response.statusCode == 200) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text('🎉 Nhận đơn hàng thành công!'),
+            content: Text('Nhận đơn hàng thành công!'),
             backgroundColor: Colors.green,
           ),
         );
         setState(() {
-          selectedShipment = null; // Đóng card
+          selectedShipment = null;
         });
-        _fetchAvailableShipments(); // Load lại bản đồ
+        _fetchAvailableShipments();
       } else {
+        final msg = AuthHttpClient.extractErrorMessage(
+          response,
+          fallback: 'Đơn hàng đã bị người khác nhận hoặc có lỗi xảy ra!',
+        );
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Đơn hàng đã bị người khác nhận hoặc có lỗi xảy ra!'),
-            backgroundColor: Colors.red,
-          ),
+          SnackBar(content: Text(msg), backgroundColor: Colors.red),
         );
       }
     } catch (e) {
-      Navigator.pop(context);
-      debugPrint("❌ Lỗi Accept đơn hàng: $e");
+      if (mounted) Navigator.pop(context);
+      debugPrint("Lỗi Accept đơn hàng: $e");
     }
   }
 
-  // =========================================================================
-  // GỬI VỊ TRÍ TÀI XẾ LÊN REDIS
-  // =========================================================================
   Future<void> _sendLocationToBackend(double lat, double lng) async {
     try {
-      int? userId = await SessionManager.getUserId();
-      String driverId = userId != null ? "SSDRIVER_$userId" : "UNKNOWN_DRIVER";
-      await http.post(
-        Uri.parse('$apiGatewayUrl/location/update'),
-        headers: {'Content-Type': 'application/json'},
-        body: jsonEncode({
-          'driverId': driverId,
-          'latitude': lat,
-          'longitude': lng,
-        }),
+      await AuthHttpClient.instance.post(
+        '/location/update',
+        body: {'latitude': lat, 'longitude': lng},
       );
     } catch (e) {
-      debugPrint("❌ Lỗi gửi vị trí: $e");
+      debugPrint("Lỗi gửi vị trí: $e");
     }
   }
 
@@ -541,8 +525,7 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
       children: [
         TileLayer(
-          urlTemplate:
-              'https://api.mapbox.com/styles/v1/mapbox/navigation-night-v1/tiles/256/{z}/{x}/{y}@2x?access_token=pk.eyJ1IjoibmdvY2RhbmgwMjAzMjAwNSIsImEiOiJjbW85ZmluejMwOGs4MndvaXU1MDc4aG1xIn0.R9tJL97Mm909Xwt1GE4I3w',
+          urlTemplate: ApiConfig.mapTileUrl(mapboxStyle: 'navigation-night-v1'),
           userAgentPackageName: 'com.smartship.driver',
         ),
         if (isOnline)

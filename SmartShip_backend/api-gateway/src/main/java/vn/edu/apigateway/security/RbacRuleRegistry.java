@@ -54,10 +54,12 @@ public class RbacRuleRegistry {
                 rule(parser, HttpMethod.GET, "/auth/admin/**", AccessType.ROLE_REQUIRED, ADMIN_ONLY),
                 rule(parser, null, "/auth/me/**", AccessType.ROLE_REQUIRED, ALL_ROLES),
                 rule(parser, HttpMethod.POST, "/auth/logout", AccessType.ROLE_REQUIRED, ALL_ROLES),
+                rule(parser, HttpMethod.POST, "/auth/firebase-token", AccessType.ROLE_REQUIRED, ALL_ROLES),
 
                 // 4. User-service endpoints
                 rule(parser, HttpMethod.GET, "/users/me", AccessType.ROLE_REQUIRED, ALL_ROLES),
                 rule(parser, HttpMethod.PUT, "/users/me", AccessType.ROLE_REQUIRED, ALL_ROLES),
+                rule(parser, HttpMethod.PUT, "/users/me/kyc", AccessType.ROLE_REQUIRED, DRIVER_ONLY),
                 rule(parser, HttpMethod.POST, "/users/upload-image", AccessType.ROLE_REQUIRED, ALL_ROLES),
                 rule(parser, HttpMethod.GET, "/users/customers", AccessType.ROLE_REQUIRED, ADMIN_ONLY),
                 rule(parser, HttpMethod.GET, "/users/drivers", AccessType.ROLE_REQUIRED, ADMIN_ONLY),

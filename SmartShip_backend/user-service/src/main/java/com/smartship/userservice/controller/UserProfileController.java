@@ -1,6 +1,8 @@
 package com.smartship.userservice.controller;
 
+import com.smartship.userservice.dto.RejectDriverRequest;
 import com.smartship.userservice.dto.TierConfigRequest;
+import com.smartship.userservice.dto.UpdateKycRequest;
 import com.smartship.userservice.dto.UpdateProfileRequest;
 import com.smartship.userservice.dto.UserProfileResponse;
 import com.smartship.userservice.entity.UserProfile;
@@ -45,6 +47,15 @@ public class UserProfileController {
             @AuthenticationPrincipal SmartShipPrincipal principal,
             @Valid @RequestBody UpdateProfileRequest request) {
         UserProfile updated = profileService.updateMyProfile(principal.userId(), request);
+        return ResponseEntity.ok(UserProfileResponse.fromEntity(updated));
+    }
+
+    @PutMapping("/me/kyc")
+    @PreAuthorize("hasRole('DRIVER')")
+    public ResponseEntity<UserProfileResponse> updateMyKyc(
+            @AuthenticationPrincipal SmartShipPrincipal principal,
+            @Valid @RequestBody UpdateKycRequest request) {
+        UserProfile updated = profileService.updateMyKyc(principal.userId(), request);
         return ResponseEntity.ok(UserProfileResponse.fromEntity(updated));
     }
 
@@ -102,5 +113,18 @@ public class UserProfileController {
     public ResponseEntity<Map<String, String>> lockDriver(@PathVariable Long userId) {
         profileService.updateDriverStatus(userId, "LOCKED");
         return ResponseEntity.ok(Map.of("message", "Đã khóa tài khoản tài xế!"));
+    }
+
+    @PutMapping("/admin/drivers/{userId}/reject")
+    @PreAuthorize("hasRole('ADMIN')")
+    public ResponseEntity<Map<String, String>> rejectDriver(
+            @PathVariable Long userId,
+            @Valid @RequestBody(required = false) RejectDriverRequest request) {
+        String reason = request != null ? request.getReason() : null;
+        profileService.rejectDriver(userId, reason);
+        return ResponseEntity.ok(Map.of(
+                "message", "Đã từ chối hồ sơ đối tác tài xế!",
+                "status", "REJECTED"
+        ));
     }
 }

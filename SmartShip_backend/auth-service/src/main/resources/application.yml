@@ -55,6 +55,9 @@ admin:
     password: ${ADMIN_INITIAL_PASSWORD:}
     full-name: ${ADMIN_FULL_NAME:SmartShip System Admin}
 
+firebase:
+  credentials-path: ${FIREBASE_CREDENTIALS_PATH:}
+
 management:
   endpoints:
     web:

@@ -1,32 +1,52 @@
 import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import axios from 'axios'; // Thêm dòng này để gọi API Backend
-import { useState } from 'react';
+import { Navigate, useLocation, useNavigate } from 'react-router-dom';
+import { useAuth } from '../context/AuthContext';
+import { extractApiError } from '../services/api';
+
+const VN_PHONE_REGEX = /^0[35789][0-9]{8}$/;
 
 export default function Login() {
   const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('');
+  const [errorMsg, setErrorMsg] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  const { isAuthenticated, login } = useAuth();
+  const navigate = useNavigate();
+  const location = useLocation();
+
+  if (isAuthenticated) {
+    return <Navigate to="/" replace />;
+  }
 
   const handleLogin = async (e) => {
-    e.preventDefault(); 
-    
+    e.preventDefault();
+    setErrorMsg('');
+
+    const trimmedPhone = phone.trim();
+    if (!VN_PHONE_REGEX.test(trimmedPhone)) {
+      setErrorMsg('Số điện thoại phải gồm 10 chữ số (bắt đầu bằng 03, 05, 07, 08, 09).');
+      return;
+    }
+    if (!password) {
+      setErrorMsg('Vui lòng nhập mật khẩu.');
+      return;
+    }
+
+    setIsSubmitting(true);
     try {
-      // 1. Gõ cửa Backend (Lưu ý: Thay số 8080 bằng cổng Auth Service thực tế của Cường đang chạy)
-      const response = await axios.post('http://localhost:8080/auth/login', {
-        phone_number: phone,
-        password: password
-      });
-
-      // 2. Nếu Backend báo OK, lưu lại "vé thông hành" (JWT Token)
-      localStorage.setItem('adminToken', response.data.token);
-      
-      // 3. Phá cửa vào thẳng trang Dashboard
-      navigate('/admin/dashboard');
-
+      await login(trimmedPhone, password);
+      const target = location.state?.from?.pathname || '/';
+      navigate(target, { replace: true });
     } catch (error) {
-      // 4. Bắt lỗi nếu sai mật khẩu hoặc sđt
-      console.error("Lỗi đăng nhập:", error);
-      alert("Đăng nhập thất bại! Hãy kiểm tra lại số điện thoại hoặc mật khẩu.");
+      setErrorMsg(
+        extractApiError(
+          error,
+          'Đăng nhập thất bại! Vui lòng kiểm tra lại số điện thoại hoặc mật khẩu.',
+        ),
+      );
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
@@ -36,33 +56,47 @@ export default function Login() {
         <h2 style={styles.title}>SmartShip Admin</h2>
         <p style={styles.subtitle}>Đăng nhập hệ thống quản trị</p>
 
-        <form onSubmit={handleLogin} style={styles.form}>
+        {errorMsg && (
+          <div role="alert" style={styles.errorBox}>
+            {errorMsg}
+          </div>
+        )}
+
+        <form onSubmit={handleLogin} style={styles.form} noValidate>
           <div style={styles.inputGroup}>
-            <label style={styles.label}>Số điện thoại</label>
-            <input 
-              type="text" 
-              placeholder="Nhập số điện thoại..." 
+            <label htmlFor="admin-phone" style={styles.label}>
+              Số điện thoại
+            </label>
+            <input
+              id="admin-phone"
+              type="tel"
+              placeholder="Nhập số điện thoại..."
               value={phone}
               onChange={(e) => setPhone(e.target.value)}
-              style={styles.input} 
-              required 
+              style={styles.input}
+              autoComplete="username"
+              required
             />
           </div>
 
           <div style={styles.inputGroup}>
-            <label style={styles.label}>Mật khẩu</label>
-            <input 
-              type="password" 
-              placeholder="Nhập mật khẩu..." 
+            <label htmlFor="admin-password" style={styles.label}>
+              Mật khẩu
+            </label>
+            <input
+              id="admin-password"
+              type="password"
+              placeholder="Nhập mật khẩu..."
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              style={styles.input} 
-              required 
+              style={styles.input}
+              autoComplete="current-password"
+              required
             />
           </div>
 
-          <button type="submit" style={styles.button}>
-            ĐĂNG NHẬP
+          <button type="submit" style={styles.button} disabled={isSubmitting}>
+            {isSubmitting ? 'ĐANG ĐĂNG NHẬP...' : 'ĐĂNG NHẬP'}
           </button>
         </form>
       </div>
@@ -70,27 +104,59 @@ export default function Login() {
   );
 }
 
-// Chỗ này tui viết CSS trực tiếp vào file cho Xuân dễ quản lý
 const styles = {
   container: {
-    display: 'flex', justifyContent: 'center', alignItems: 'center', height: '100vh',
+    display: 'flex',
+    justifyContent: 'center',
+    alignItems: 'center',
+    height: '100vh',
+    backgroundColor: '#F7FAFC',
   },
   card: {
-    backgroundColor: 'white', padding: '40px', borderRadius: '10px',
-    boxShadow: '0 4px 12px rgba(0,0,0,0.1)', width: '350px', textAlign: 'center'
+    backgroundColor: 'white',
+    padding: '40px',
+    borderRadius: '10px',
+    boxShadow: '0 4px 12px rgba(0,0,0,0.1)',
+    width: '360px',
+    textAlign: 'center',
   },
-  title: { color: '#1E88E5', marginBottom: '5px', fontSize: '24px' }, // Xanh dương SmartShip
-  subtitle: { color: 'gray', marginBottom: '30px', fontSize: '14px' },
+  title: { color: '#1E88E5', marginBottom: '5px', fontSize: '24px' },
+  subtitle: { color: 'gray', marginBottom: '24px', fontSize: '14px' },
+  errorBox: {
+    backgroundColor: '#FFF5F5',
+    color: '#C53030',
+    border: '1px solid #FEB2B2',
+    borderRadius: '6px',
+    padding: '10px 12px',
+    marginBottom: '16px',
+    fontSize: '13px',
+    textAlign: 'left',
+  },
   form: { display: 'flex', flexDirection: 'column', gap: '15px' },
   inputGroup: { textAlign: 'left' },
-  label: { display: 'block', marginBottom: '5px', fontSize: '14px', fontWeight: 'bold' },
-  input: { 
-    width: '100%', padding: '10px', boxSizing: 'border-box',
-    borderRadius: '5px', border: '1px solid #ccc', fontSize: '14px'
+  label: {
+    display: 'block',
+    marginBottom: '5px',
+    fontSize: '14px',
+    fontWeight: 'bold',
+  },
+  input: {
+    width: '100%',
+    padding: '10px',
+    boxSizing: 'border-box',
+    borderRadius: '5px',
+    border: '1px solid #ccc',
+    fontSize: '14px',
   },
   button: {
-    backgroundColor: '#1E88E5', color: 'white', padding: '12px',
-    border: 'none', borderRadius: '5px', cursor: 'pointer',
-    fontSize: '16px', fontWeight: 'bold', marginTop: '10px'
-  }
+    backgroundColor: '#1E88E5',
+    color: 'white',
+    padding: '12px',
+    border: 'none',
+    borderRadius: '5px',
+    cursor: 'pointer',
+    fontSize: '16px',
+    fontWeight: 'bold',
+    marginTop: '10px',
+  },
 };

@@ -1,9 +1,11 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:myapp_new/features/sender/profile/views/chatbot_screen.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/services/api_service.dart';
+import '../../../../core/utils/constants.dart';
 import '../../../../core/utils/session_manager.dart';
 import '../../../auth/views/login_screen.dart';
 import '../models/user_profile.dart';
@@ -109,8 +111,21 @@ class _ProfileScreenState extends State<ProfileScreen> {
     }
   }
 
-  void _handleSignOut() async {
-    await SessionManager.logout();
+  Future<void> _handleSignOut() async {
+    try {
+      final driverId = await SessionManager.getUserId();
+      await FirebaseMessaging.instance.unsubscribeFromTopic(
+        AppConstants.topicAllDrivers,
+      );
+      if (driverId != null) {
+        await FirebaseMessaging.instance.unsubscribeFromTopic(
+          'driver_$driverId',
+        );
+      }
+    } catch (e) {
+      debugPrint('Lỗi hủy FCM topic tài xế: $e');
+    }
+    await ApiService.logout();
     if (!mounted) return;
     Navigator.pushAndRemoveUntil(
       context,
